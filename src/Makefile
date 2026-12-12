@@ -1,0 +1,117 @@
+OUT = out
+
+KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-zone \
+         -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
+         -fno-tree-loop-distribute-patterns -nostdlib
+
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell
+USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
+
+all: $(OUT)/kernel.elf $(OUT)/initrd.tar
+
+$(OUT) $(OUT)/bin:
+	mkdir -p $@
+
+# ---- kernel ----------------------------------------------------------------
+$(OUT)/boot.o: boot.asm | $(OUT)
+	nasm -f elf64 $< -o $@
+
+$(OUT)/kernel.o: kernel.c abi.h | $(OUT)
+	gcc $(KFLAGS) -c $< -o $@
+
+$(OUT)/kernel64.elf: $(OUT)/boot.o $(OUT)/kernel.o linker.ld
+	ld -n -z max-page-size=0x1000 -T linker.ld -o $@ $(OUT)/boot.o $(OUT)/kernel.o
+
+$(OUT)/kernel.elf: $(OUT)/kernel64.elf
+	objcopy -O elf32-i386 $< $@
+
+# ---- userspace programs (separate ELF executables) ---------------------------
+$(OUT)/bin/%.o: user/%.c user/ulib.h abi.h | $(OUT)/bin
+	gcc $(KFLAGS) -c $< -o $@
+
+$(USER_ELFS): $(OUT)/bin/%: $(OUT)/bin/%.o user/user.ld
+	ld -n -z max-page-size=0x1000 -T user/user.ld -o $@ $<
+
+# ---- Linux test programs: run under the Linux personality (loaded from /linux) -------------
+# hello-raw: no libc. hello-musl: needs musl-gcc (apt: musl-tools, dnf: musl-gcc). Linux programs
+# must be static, non-PIE, and linked to start at 0x40000000, where this OS loads programs.
+LINUX_TESTS = hello-raw
+MUSL_GCC := $(shell command -v musl-gcc)
+ifneq ($(MUSL_GCC),)
+LINUX_TESTS += hello-musl proc-test spin
+endif
+LINUX_ELFS = $(addprefix $(OUT)/linux/,$(LINUX_TESTS))
+LINUX_BIN  = $(wildcard linux-bin/*)          # extra Linux programs, e.g. from tools/build-toybox.sh
+
+$(OUT)/linux:
+	mkdir -p $@
+$(OUT)/linux/hello-raw.o: linux-tests/hello-raw.c | $(OUT)/linux
+	gcc $(KFLAGS) -c $< -o $@
+$(OUT)/linux/hello-raw: $(OUT)/linux/hello-raw.o user/user.ld
+	ld -n -z max-page-size=0x1000 -T user/user.ld -o $@ $<
+$(addprefix $(OUT)/linux/,hello-musl proc-test spin): $(OUT)/linux/%: linux-tests/%.c | $(OUT)/linux
+	$(MUSL_GCC) -static -O2 -Wl,-Ttext-segment=0x40000000 -Wl,-z,max-page-size=4096 $< -o $@
+
+# ---- initrd: a ustar tar archive = programs in bin/ + everything in rootfs/ ----------
+ROOTFS_FILES = $(shell find rootfs -type f 2>/dev/null)
+
+$(OUT)/initrd.tar: $(USER_ELFS) $(LINUX_ELFS) $(LINUX_BIN) $(ROOTFS_FILES)
+	rm -rf $(OUT)/stage && mkdir -p $(OUT)/stage
+	mkdir -p $(OUT)/stage/bin $(OUT)/stage/linux && cp $(USER_ELFS) $(OUT)/stage/bin/ && cp $(LINUX_ELFS) $(LINUX_BIN) $(OUT)/stage/linux/
+	cp -r rootfs/. $(OUT)/stage/
+	cd $(OUT)/stage && tar --format=ustar -cf ../initrd.tar $$(find . -type f | sed 's|^\./||' | sort)
+
+# ---- UEFI: GRUB (EFI build) loads the same Multiboot kernel + initrd from a FAT image ----
+# Needs: grub-mkstandalone (grub2-mkstandalone on Fedora) with the x86_64-efi modules, mtools,
+# and OVMF firmware. Override the variables below if autodetection picks the wrong thing.
+GRUB_MKSTANDALONE ?= $(shell command -v grub-mkstandalone || command -v grub2-mkstandalone)
+GRUB_DIR ?= $(firstword $(wildcard /usr/lib/grub/x86_64-efi /usr/lib64/grub/x86_64-efi))
+OVMF_CODE ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd \
+              /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
+OVMF_VARS ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd \
+              /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd))
+
+# KERNEL_ARGS is passed to the kernel: `make run-efi KERNEL_ARGS=interactive` boots to the shell.
+KERNEL_ARGS ?=
+.PHONY: $(OUT)/grub.cfg
+$(OUT)/grub.cfg: tools/grub.cfg | $(OUT)
+	sed 's|@ARGS@|$(KERNEL_ARGS)|' $< > $@.tmp && (cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@)
+
+$(OUT)/esp.img: $(OUT)/kernel.elf $(OUT)/initrd.tar $(OUT)/grub.cfg
+	@test -n "$(GRUB_MKSTANDALONE)" || { echo "error: grub-mkstandalone not found. Fedora/Nobara: sudo dnf install grub2-tools-extra   Debian/Ubuntu: sudo apt install grub-common"; exit 1; }
+	@test -f "$(GRUB_DIR)/modinfo.sh" || { echo "error: GRUB's x86_64-efi modules not found. Fedora/Nobara: sudo dnf install grub2-efi-x64-modules   Debian/Ubuntu: sudo apt install grub-efi-amd64-bin   (or set GRUB_DIR=)"; exit 1; }
+	@command -v mformat >/dev/null || { echo "error: mtools not found. Fedora/Nobara: sudo dnf install mtools   Debian/Ubuntu: sudo apt install mtools"; exit 1; }
+	$(GRUB_MKSTANDALONE) -d $(GRUB_DIR) -O x86_64-efi -o $(OUT)/BOOTX64.EFI \
+	  --modules="part_gpt part_msdos fat multiboot search search_fs_file normal serial terminal" \
+	  "boot/grub/grub.cfg=$(OUT)/grub.cfg"
+	rm -f $@ && truncate -s 64M $@ && mformat -i $@ -F ::
+	mmd -i $@ ::/EFI ::/EFI/BOOT
+	mcopy -i $@ $(OUT)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(OUT)/kernel.elf ::/kernel.elf
+	mcopy -i $@ $(OUT)/initrd.tar ::/initrd.tar
+
+run-efi: $(OUT)/esp.img
+	@test -f "$(OVMF_CODE)" -a -f "$(OVMF_VARS)" || { echo "error: OVMF firmware not found. Fedora/Nobara: sudo dnf install edk2-ovmf   Debian/Ubuntu: sudo apt install ovmf   (or set OVMF_CODE= and OVMF_VARS=)"; exit 1; }
+	cp $(OVMF_VARS) $(OUT)/vars.fd
+	qemu-system-x86_64 -m 256 -machine q35 \
+	  -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+	  -drive if=pflash,format=raw,file=$(OUT)/vars.fd \
+	  -drive file=$(OUT)/esp.img,format=raw,if=virtio \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+
+run: all
+	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+
+# interactive: boots to a shell on the serial port (this terminal). Ctrl-A X quits QEMU.
+run-shell: all
+	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar -append interactive \
+	  -serial mon:stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+
+clean:
+	rm -rf $(OUT)
+
+.PRECIOUS: $(OUT)/bin/%.o

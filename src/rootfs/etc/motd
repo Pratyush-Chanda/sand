@@ -1,0 +1,3 @@
+Welcome to the microkernel.
+Files are served by a userspace VFS server;
+bulk data moves by page grants, not copies.
