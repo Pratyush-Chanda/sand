@@ -1,6 +1,6 @@
 # Compatibility direction
 
-The screenshots describe a multi-personality ambition. The key design decision is to keep one native SAND kernel and implement operating-system personalities as userspace servers and loaders. Linux is the first and only compatibility personality present in the supplied source snapshot.
+The screenshots describe a multi-personality ambition. The key design decision is to keep one native SAND kernel and implement operating-system personalities as userspace servers and loaders. Linux is the first and only compatibility personality present in the source tree.
 
 ## Linux: first practical target
 
@@ -23,7 +23,7 @@ The chosen direction in the discussion was the second. The planned pieces includ
 - the runtime and loader work needed by `dyld`;
 - reuse or adaptation of suitable open-source Darwin userspace components where licensing and dependencies permit.
 
-The conversation discusses Darling as a potentially useful source of reusable components, not as a ready-made drop-in solution. Darwin compatibility is not implemented in the supplied source archive.
+The conversation discusses Darling as a potentially useful source of reusable components, not as a ready-made drop-in solution. Darwin compatibility is not implemented in the source tree.
 
 The initial target discussed was basic command-line applications. Cocoa/AppKit, Metal and broader GUI support require much more: a framebuffer or graphics stack, a window server, input services, runtime libraries and additional APIs. A successful Mach/BSD syscall layer alone would not make modern macOS GUI applications run.
 
@@ -33,7 +33,7 @@ The discussion compared a Linux-personality route with a Windows NT/ReactOS-styl
 
 Proton is a later possibility, not a short-term compatibility promise. The screenshots note that Proton expects substantial Linux functionality and graphics/runtime facilities, including Vulkan or equivalent graphics support, GPU/display/input/audio paths, threading and synchronization primitives, filesystem and networking behaviour.
 
-Wine and Proton are not included in the supplied implementation snapshot.
+Wine and Proton are not included in the implementation.
 
 ## Suggested compatibility claims
 

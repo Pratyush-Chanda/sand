@@ -6,7 +6,7 @@ SAND is intended to be a native operating system with a small microkernel. The k
 
 ## Current kernel responsibilities
 
-The supplied project README and development screenshots describe the kernel as handling:
+The project README and the development record describe the kernel as handling:
 
 - x86-64 boot and CPU state needed to enter and manage tasks;
 - per-task address spaces and page tables;
@@ -45,14 +45,14 @@ The security review also identifies ambient task-ID IPC authority, blocking repl
 
 ## Intended multi-personality layout
 
-The longer-term architecture discussed in the screenshots is conceptually:
+The longer-term architecture discussed in the development record is conceptually:
 
 - **Native SAND layer:** kernel mechanisms, service discovery, memory/process services, VFS, console, drivers and native APIs.
 - **Linux personality:** Linux ELF loading and a Linux syscall server that translates Linux requests into native SAND service operations.
 - **Darwin personality:** Mach-style ports/messages, a Mach-O loader, a Darwin/BSD syscall service and the runtime pieces required by selected Darwin applications.
 - **Windows application path:** Wine above the Linux personality; Proton only after graphics, driver, input, threading and runtime facilities exist.
 
-This is a design direction. The supplied implementation has the native foundation and Linux syscall server; it does not include a Darwin personality, a Windows NT personality, Wine or Proton.
+This is a design direction. The current implementation has the native foundation and Linux syscall server; it does not include a Darwin personality, a Windows NT personality, Wine or Proton.
 
 ## Architecture rules for future work
 

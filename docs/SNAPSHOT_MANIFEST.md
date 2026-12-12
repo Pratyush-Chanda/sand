@@ -1,19 +1,40 @@
 # Snapshot manifest and provenance
 
-Documentation bundle assembled on 12 December 2026 from the two user-supplied archives listed below.
+## Inputs recorded in this repository
 
-| Input archive | SHA-256 | Included in this ZIP? |
+This manifest records what the current checkout contains and how each part can be identified. Every
+input listed here is a file in this repository; there are no external archives, bundles or fetched
+packages to resolve before working in this tree.
+
+| Input | Location | How it is identified |
 |---|---|---|
-| `microkernel.tar.gz` | `9d52b2692e8eb42f4b534576e2c11976924d11fdc54715f2fc780de647734dc8` | No; referenced as the separate implementation source. |
-| `chat screenshots of claude so far.zip` | `a18bc4002aa12c1bcab04abf270122206aab4528824aba848ef34f1e88fcd096` | No; reviewed as historical context, but screenshots are not embedded. |
+| Project source tree | `src/` | Per-file sizes and SHA-256 hashes in `docs/SOURCE_INVENTORY.md`; the tracked file list is `git ls-files src`. |
+| Project documentation | `README.md`, `PLAN.md`, `AGENTS.md`, `SECURITY.md`, `LICENSE_STATUS.md`, `docs/` | Tracked by git; see `git ls-files`. |
+| Build system | `src/Makefile` | Builds `src/out/kernel.elf` and `src/out/initrd.tar`; the `run`, `run-shell` and `run-efi` targets boot them under QEMU. |
+| Conversation images | Not included | 33 images were reviewed while reconstructing the project history; their filenames are listed in `docs/SCREENSHOT_INDEX.md`. The image files are not part of this repository. |
+
+## This checkout
+
+| Item | Value |
+|---|---|
+| Git revision | `6e2af15` (`initial release`) |
+| Source tree | `src/` — the project root for builds; per-file hashes in `docs/SOURCE_INVENTORY.md`. |
+| Documentation set | `README.md`, `PLAN.md`, `AGENTS.md`, `SECURITY.md`, `LICENSE_STATUS.md` and `docs/`. |
+| Generated artifacts | `src/out/` — present in the working tree but untracked; not part of the source. |
 
 ## Documentation basis
 
-- The source archive's README, Makefile, security notes, Linux syscall notes, build helper, linker/build layout and file inventory were inspected.
-- The 33 timestamp-named screenshots were reviewed in filename order to reconstruct the development direction and reported milestones.
-- `README.md`, `PLAN.md`, `AGENTS.md` and the supporting project documents were authored as a consolidated Markdown documentation set.
-- `SECURITY.md` and `docs/linux-syscalls.md` are based on the documents from the source archive. The security document's introductory status wording was clarified to reflect S6 being marked fixed in the same document.
+- The project README, Makefile, security notes, Linux syscall notes, build helper, linker and
+  build layout, and file inventory were inspected in `src/`.
+- The 33 timestamp-named conversation images were reviewed in filename order to reconstruct the
+  development direction and the reported milestones.
+- `SECURITY.md` and `docs/linux-syscalls.md` are based on the project documents under `src/`. The
+  security document's introductory wording was clarified to reflect S6 being marked fixed in the
+  same document.
+- `docs/REPOSITORY_MAP.md` describes the source paths and their responsibilities.
 
 ## Verification boundary
 
-The ZIP is validated as a Markdown-only archive and its CRC integrity is tested. This is packaging validation only. No project build or QEMU test is claimed by creating this archive.
+Recording these fingerprints is provenance only. It is not a claim that the project was built or
+booted under QEMU in this environment; see `docs/STATUS.md` for the distinction between
+source-present, documented, historical and current-verification evidence.

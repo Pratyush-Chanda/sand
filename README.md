@@ -6,11 +6,11 @@ SAND is being developed as an operating system in its own right, not as a distri
 
 The name is the project's current working identity: **SAND — Sand Ain't No Distro**.
 
-> **Project state:** experimental hobby OS. The supplied implementation snapshot boots under QEMU in BIOS and UEFI configurations, runs separate userspace tasks, provides a serial shell, and runs a constrained set of static x86-64 Linux programs through a Linux syscall server. It is not a general-purpose desktop OS and does not yet implement the planned Darwin or Windows environments.
+> **Project state:** experimental hobby OS. The implementation boots under QEMU in BIOS and UEFI configurations, runs separate userspace tasks, provides a serial shell, and runs a constrained set of static x86-64 Linux programs through a Linux syscall server. It is not a general-purpose desktop OS and does not yet implement the planned Darwin or Windows environments.
 
 ## What exists today
 
-The implementation is a small x86-64 microkernel with per-task address spaces, a frame allocator, synchronous IPC with page grants, preemptive round-robin scheduling, timer and clock support, and a set of native userspace servers. The supplied project README describes the kernel as responsible for core mechanisms while higher-level policy and services run in userspace.
+The implementation is a small x86-64 microkernel with per-task address spaces, a frame allocator, synchronous IPC with page grants, preemptive round-robin scheduling, timer and clock support, and a set of native userspace servers. The project README (`src/README.md`) describes the kernel as responsible for core mechanisms while higher-level policy and services run in userspace.
 
 The current userspace includes:
 
@@ -29,14 +29,14 @@ The intended design is one native microkernel hosting multiple independent users
 
 1. **Native SAND services and applications** use the project's own interfaces.
 2. **Linux personality** translates Linux system calls into SAND services. This is the current compatibility workstream.
-3. **Darwin personality** is a longer-term goal involving Mach-style IPC/ports, Mach-O loading, BSD system interfaces and the runtime requirements around `dyld`. This is not present in the supplied implementation.
+3. **Darwin personality** is a longer-term goal involving Mach-style IPC/ports, Mach-O loading, BSD system interfaces and the runtime requirements around `dyld`. This is not present in the implementation.
 4. **Windows application support** is planned as a later path through Wine, initially above the Linux personality. Proton is further downstream and depends on substantial graphics, threading, filesystem, networking and runtime work.
 
 These are separate userspace environments, not kernels embedded inside the kernel. See [Architecture](docs/ARCHITECTURE.md) and [Compatibility direction](docs/COMPATIBILITY_DIRECTION.md).
 
 ## Current limitations
 
-The supplied snapshot has a read-only initrd-backed VFS. Linux signal handling is incomplete; `mprotect` is documented as a no-op; shared-address-space threads and futexes are missing; file-backed `mmap`, networking, graphics, hardware keyboard/mouse input and a writable filesystem are not implemented. `SECURITY.md` records further hardening concerns.
+The current implementation has a read-only initrd-backed VFS. Linux signal handling is incomplete; `mprotect` is documented as a no-op; shared-address-space threads and futexes are missing; file-backed `mmap`, networking, graphics, hardware keyboard/mouse input and a writable filesystem are not implemented. `SECURITY.md` records further hardening concerns.
 
 The project has been tested in QEMU according to its README, syscall notes and the conversation screenshots. Those recorded results are not a substitute for rerunning the tests against the exact checkout being worked on.
 
@@ -47,28 +47,44 @@ The project has been tested in QEMU according to its README, syscall notes and t
 | [`PLAN.md`](PLAN.md) | Prioritised development roadmap and completion criteria. |
 | [`AGENTS.md`](AGENTS.md) | Instructions for AI coding agents and contributors. |
 | [`SECURITY.md`](SECURITY.md) | Security self-review, confirmed issues and code-review findings. |
-| [`LICENSE_STATUS.md`](LICENSE_STATUS.md) | Licensing state of the supplied snapshot. |
+| [`LICENSE_STATUS.md`](LICENSE_STATUS.md) | Licensing state of the project. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Current kernel/userspace design and intended multi-personality model. |
 | [`docs/STATUS.md`](docs/STATUS.md) | Implemented features, limitations and evidence boundaries. |
 | [`docs/BUILD_NOTES.md`](docs/BUILD_NOTES.md) | Required tools, build targets and dependency notes. |
 | [`docs/linux-syscalls.md`](docs/linux-syscalls.md) | Detailed Linux syscall coverage and documented test results. |
 | [`docs/COMPATIBILITY_DIRECTION.md`](docs/COMPATIBILITY_DIRECTION.md) | Linux, Darwin and Windows compatibility goals. |
 | [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) | Architectural choices and decisions recorded in the project discussion. |
-| [`docs/DEVELOPMENT_HISTORY.md`](docs/DEVELOPMENT_HISTORY.md) | Chronological summary of the supplied conversation screenshots. |
-| [`docs/REPOSITORY_MAP.md`](docs/REPOSITORY_MAP.md) | Map of the original source archive's paths and responsibilities. |
+| [`docs/DEVELOPMENT_HISTORY.md`](docs/DEVELOPMENT_HISTORY.md) | Chronological summary of the conversation screenshots. |
+| [`docs/REPOSITORY_MAP.md`](docs/REPOSITORY_MAP.md) | Map of the source tree's paths and responsibilities. |
 | [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) | Compact project summary for newcomers. |
-| [`docs/SOURCE_EXCLUSIONS.md`](docs/SOURCE_EXCLUSIONS.md) | Inventory and hashes of non-Markdown files omitted from this ZIP. |
+| [`docs/SOURCE_INVENTORY.md`](docs/SOURCE_INVENTORY.md) | Inventory and hashes of the source files under `src/`. |
 | [`docs/SCREENSHOT_INDEX.md`](docs/SCREENSHOT_INDEX.md) | Filenames of the reviewed screenshots; images are not bundled. |
-| [`docs/README.original.md`](docs/README.original.md) | Original README from the source snapshot, preserved verbatim. |
-| [`docs/ARCHIVE_CONTENTS.md`](docs/ARCHIVE_CONTENTS.md) | Scope of this Markdown-only bundle. |
-| [`docs/SNAPSHOT_MANIFEST.md`](docs/SNAPSHOT_MANIFEST.md) | Input archive fingerprints and provenance. |
+| [`docs/README.original.md`](docs/README.original.md) | Project README as shipped alongside the code, preserved verbatim. |
+| [`docs/REPOSITORY_CONTENTS.md`](docs/REPOSITORY_CONTENTS.md) | What this checkout contains, and what it does not. |
+| [`docs/SNAPSHOT_MANIFEST.md`](docs/SNAPSHOT_MANIFEST.md) | Provenance and content fingerprints for this checkout. |
 
-## Important: this ZIP is documentation-only
+## Repository layout
 
-This archive contains **Markdown files only**. It does not contain C or assembly source, headers, Makefiles, linker scripts, boot configuration, scripts, binaries, root-filesystem payloads, screenshots, or other non-Markdown files. It is not a source checkout and cannot build the OS.
+This repository is a source checkout, not a documentation bundle. The implementation lives in `src/`,
+which is the project root for builds:
 
-The implementation remains in the separately supplied `microkernel.tar.gz`. Keep that source archive alongside this documentation bundle. Paths discussed in these documents refer to the original source tree, whose project root is `mk/`.
+| Path | Contents |
+|---|---|
+| `src/kernel.c`, `src/boot.asm`, `src/linker.ld`, `src/abi.h` | The microkernel: boot entry, trap handling, address spaces, scheduler, IPC, ELF loader, and the kernel/userspace ABI. |
+| `src/user/` | Userspace servers and programs: `init`, `console`, `vfs`, `procmgr`, `linuxsrv`, `shell`, `launch` and demo clients. |
+| `src/linux-tests/` | Linux-personality test programs (raw and musl-linked). |
+| `src/rootfs/` | Files staged into the initrd and served read-only by the VFS. |
+| `src/tools/` | Toybox build helper and the GRUB configuration used by the UEFI image. |
+| `src/Makefile` | Build, run and UEFI targets. |
+| `src/out/` | Generated build output. Not tracked; never commit it. |
+
+Build and run from `src/`:
+
+    make            # kernel ELF and initrd
+    make run        # scripted demo boot under QEMU
+    make run-shell  # interactive serial shell
+    make run-efi    # UEFI boot (needs GRUB EFI tools, mtools and OVMF)
 
 ## License
 
-No project license file was present in the supplied source archive. Do not infer a license from the use of musl, Toybox, GCC, or other tools. See [`LICENSE_STATUS.md`](LICENSE_STATUS.md).
+No project license file was present in the project source tree. Do not infer a license from the use of musl, Toybox, GCC, or other tools. See [`LICENSE_STATUS.md`](LICENSE_STATUS.md).

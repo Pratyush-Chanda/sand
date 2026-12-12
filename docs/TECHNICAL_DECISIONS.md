@@ -1,6 +1,6 @@
 # Technical decisions and recorded preferences
 
-This file summarises choices discussed in the supplied screenshots. It records project direction, not proof that every idea has been implemented.
+This file summarises choices discussed in the conversation screenshots. It records project direction, not proof that every idea has been implemented.
 
 ## 1. Build an OS, not a Linux distribution
 

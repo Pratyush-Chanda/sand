@@ -1,8 +1,8 @@
 # Conversation screenshot index
 
-The supplied conversation archive contains 33 PNG screenshots. They were reviewed in timestamped filename order to reconstruct the project history, but **the image files are not included** in this Markdown-only ZIP.
+33 PNG conversation images were reviewed in timestamped filename order to reconstruct the project history. **The image files are not included** in this repository; the table below records their filenames for reference only.
 
-| # | Original filename in screenshot archive |
+| # | Filename |
 |---:|---|
 | 01 | `ChatGPT Image Dec 12, 2026, 12_16_49 PM.png` |
 | 02 | `ChatGPT Image Dec 12, 2026, 12_18_08 PM.png` |

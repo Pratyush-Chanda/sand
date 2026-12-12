@@ -1,8 +1,8 @@
 # Implementation status
 
-This document describes the supplied source snapshot and the state recorded in the project screenshots. It is not a claim that the code was rebuilt or retested while preparing this Markdown-only archive.
+This document describes the source tree and the state recorded in the project screenshots. It is not a claim that the code was rebuilt or retested for this document; see the evidence categories below.
 
-## Implemented in the supplied source snapshot
+## Implemented in the source tree
 
 | Area | Status recorded by the source/docs |
 |---|---|
@@ -21,7 +21,7 @@ This document describes the supplied source snapshot and the state recorded in t
 
 ## Linux program constraints
 
-The supplied docs describe support for static, non-PIE x86-64 Linux ELF programs linked to load at `0x40000000`. Dynamic linking is not documented as supported. The Linux syscall server handles a selected syscall set; the syscall document notes partial/placeholder semantics, including anonymous-only `mmap`, no-op `mprotect`, incomplete signal handling, read-only file mutations and stub-like terminal/ioctl behaviour.
+The source tree documents support for static, non-PIE x86-64 Linux ELF programs linked to load at `0x40000000`. Dynamic linking is not documented as supported. The Linux syscall server handles a selected syscall set; the syscall document notes partial/placeholder semantics, including anonymous-only `mmap`, no-op `mprotect`, incomplete signal handling, read-only file mutations and stub-like terminal/ioctl behaviour.
 
 Toybox is built as a static musl-linked program and placed in the initrd at `/linux/toybox`. The build helper fetches Toybox from the upstream `master` branch, so the exact revision is not reproducible unless it is pinned separately.
 

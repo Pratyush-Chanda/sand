@@ -1,17 +1,17 @@
 # SAND development plan
 
-This roadmap separates work that belongs to the existing native OS from longer-term compatibility ambitions. It is based on the supplied source snapshot and the chronological project screenshots. A checked item should only be marked complete after implementation and relevant tests have been rerun against the current source checkout.
+This roadmap separates work that belongs to the existing native OS from longer-term compatibility ambitions. It is based on the source tree and the chronological project screenshots. A checked item should only be marked complete after implementation and relevant tests have been rerun against the current source checkout.
 
 ## Baseline
 
-The supplied source archive is dated 14 November 2026. The supplied development screenshots run through 12 December 2026. The source tree documents a working x86-64 microkernel, separate native userspace services, an initrd-backed read-only VFS, a Linux syscall server, an interactive serial shell, process operations, and timer/clock support.
+The source tree is dated 14 November 2026. The development screenshots run through 12 December 2026. The source tree documents a working x86-64 microkernel, separate native userspace services, an initrd-backed read-only VFS, a Linux syscall server, an interactive serial shell, process operations, and timer/clock support.
 
-The source tree is not included in this documentation-only package. The implementation baseline remains the separately supplied `microkernel.tar.gz`.
+The implementation is in this repository, under `src/`. Build it from that directory.
 
 ## Phase 0 — establish a reproducible baseline
 
-- [ ] Extract the original source archive into a clean working tree.
-- [ ] Record the source archive checksum and the exact compiler, assembler, linker, Make, QEMU and optional musl tool versions.
+- [ ] Check the working tree against the recorded source hashes in `docs/SOURCE_INVENTORY.md`.
+- [ ] Record the git revision and the exact compiler, assembler, linker, Make, QEMU and optional musl tool versions.
 - [ ] Run a clean build and record the result.
 - [ ] Run the scripted BIOS/QEMU boot and the interactive serial-shell boot.
 - [ ] Run the native task tests, Linux process tests, Toybox command checks and clock/scheduling tests documented in `docs/linux-syscalls.md`.

@@ -1,14 +1,14 @@
 # Build and test notes
 
-## Package warning
+## Where to build
 
-The companion `SAND-documentation-only.zip` contains Markdown files only. It has no Makefile, source files, assembly files, headers, linker scripts, GRUB configuration or binaries. It cannot build the operating system. Use the separately supplied original `microkernel.tar.gz` as the source checkout.
+The source checkout is in this repository, under `src/`. Run every build and run command from that directory; the Makefile's paths are relative to it.
 
-The notes below describe the original source archive's build layout and dependencies.
+The notes below describe that build layout and its dependencies.
 
 ## BIOS/QEMU build
 
-The original README lists these required tools:
+The README lists these required tools:
 
 - GCC;
 - GNU Make;
@@ -16,7 +16,7 @@ The original README lists these required tools:
 - NASM;
 - `qemu-system-x86_64`.
 
-The original Makefile builds `out/kernel.elf` and `out/initrd.tar`. Its `run` target boots the image through QEMU's Multiboot kernel-loading support. `run-shell` passes the `interactive` kernel argument and attaches the serial monitor to the terminal.
+The Makefile builds `out/kernel.elf` and `out/initrd.tar`. Its `run` target boots the image through QEMU's Multiboot kernel-loading support. `run-shell` passes the `interactive` kernel argument and attaches the serial monitor to the terminal.
 
 ## musl and Linux tests
 
@@ -24,13 +24,13 @@ The original Makefile builds `out/kernel.elf` and `out/initrd.tar`. Its `run` ta
 
 ## Toybox helper
 
-The original `tools/build-toybox.sh` requires `curl`, `make`, `musl-gcc` and system Linux kernel headers. It downloads a tarball from the Toybox GitHub `master` branch, enables Toybox's shell-related options, builds a static musl-linked Toybox executable for the fixed Linux load address, and copies it to `linux-bin/toybox`.
+The `tools/build-toybox.sh` helper requires `curl`, `make`, `musl-gcc` and system Linux kernel headers. It downloads a tarball from the Toybox GitHub `master` branch, enables Toybox's shell-related options, builds a static musl-linked Toybox executable for the fixed Linux load address, and copies it to `linux-bin/toybox`.
 
 The script does not pin a commit. Builds made at different dates may therefore use different Toybox revisions. Pin and record a specific revision before depending on reproducible Toybox builds.
 
 ## UEFI/QEMU build
 
-The original UEFI target additionally requires:
+The UEFI target additionally requires:
 
 - `grub-mkstandalone` or `grub2-mkstandalone`;
 - GRUB x86_64-efi modules;
@@ -40,9 +40,9 @@ The original UEFI target additionally requires:
 
 The Makefile searches common paths for GRUB modules and OVMF files. It exposes `GRUB_MKSTANDALONE`, `GRUB_DIR`, `OVMF_CODE` and `OVMF_VARS` for overrides.
 
-## Original build entry points
+## Build entry points
 
-Run these from the original source project's `mk/` directory:
+Run these from the `src/` directory:
 
 | Command | Purpose |
 |---|---|

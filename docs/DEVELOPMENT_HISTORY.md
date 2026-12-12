@@ -1,6 +1,6 @@
-# Development history reconstructed from the supplied screenshots
+# Development history reconstructed from the conversation screenshots
 
-The supplied screenshot archive contains 33 timestamp-named images dated 12 December 2026. This document summarises the visible development sequence. It is a historical account of the conversation and the work reported there, not a fresh test report.
+This document is reconstructed from 33 timestamp-named conversation images dated 12 December 2026, whose filenames are listed in `docs/SCREENSHOT_INDEX.md`. It summarises the visible development sequence. It is a historical account of the conversation and the work reported there, not a fresh test report.
 
 ## 12:16–12:18 — initial microkernel and scope
 
@@ -50,4 +50,4 @@ The security review marks the no-preemption issue S6 fixed. Other issues remain 
 
 ## End-of-snapshot direction
 
-The supplied source snapshot and prior handoff analysis identify the read-only VFS as an important practical limitation. A writable filesystem is the recommended next native feature, followed by real signal delivery and terminal/job-control semantics. The wider roadmap then proceeds through hardening, broader Linux ABI work, graphics/device foundations, Darwin compatibility and eventually Wine/Proton.
+The source tree and prior handoff analysis identify the read-only VFS as an important practical limitation. A writable filesystem is the recommended next native feature, followed by real signal delivery and terminal/job-control semantics. The wider roadmap then proceeds through hardening, broader Linux ABI work, graphics/device foundations, Darwin compatibility and eventually Wine/Proton.

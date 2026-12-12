@@ -1,6 +1,6 @@
 # Instructions for coding agents and contributors
 
-SAND is a from-scratch x86-64 microkernel OS. Treat the supplied source tree and project documentation as the authority for the current implementation. Do not silently replace the architecture with a Linux distribution, a monolithic-kernel design or a simulation of the planned compatibility environments.
+SAND is a from-scratch x86-64 microkernel OS. Treat the source tree and project documentation as the authority for the current implementation. Do not silently replace the architecture with a Linux distribution, a monolithic-kernel design or a simulation of the planned compatibility environments.
 
 ## Read first
 
@@ -12,9 +12,13 @@ SAND is a from-scratch x86-64 microkernel OS. Treat the supplied source tree and
 6. `docs/STATUS.md` and `docs/BUILD_NOTES.md` — implementation baseline and build requirements.
 7. `docs/TECHNICAL_DECISIONS.md` — choices and rationale already discussed.
 
-## Package boundary
+## Repository layout
 
-The companion `SAND-documentation-only.zip` contains Markdown files only. It is not the source checkout and cannot build. The actual implementation is in the separately supplied `microkernel.tar.gz`, whose top-level project directory is `mk/`. Do not invent missing source files based on documentation. Extract and inspect the actual source archive before making implementation changes.
+This repository is the source checkout. The implementation lives in `src/`, which is the project root for builds (`cd src && make`). `src/out/` holds generated artifacts and is not tracked; do not commit it.
+
+The project README, the security notes and the Linux syscall notes sit alongside the code in `src/README.md`, `src/SECURITY.md` and `src/docs/linux-syscalls.md`. The maintained copies of the latter two are the top-level `SECURITY.md` and `docs/linux-syscalls.md`; prefer those when the two differ.
+
+Do not invent missing source files based on documentation; inspect the source tree before making implementation changes.
 
 ## Architectural constraints
 
@@ -54,7 +58,7 @@ Never report a test as passed if it was not run. Clearly label code inspection, 
 
 ## Licensing and dependencies
 
-- No project license was present in the supplied source snapshot. Do not add one or claim particular reuse rights without the project owner's decision.
+- No project license was present in the project source tree. Do not add one or claim particular reuse rights without the project owner's decision.
 - Review and retain third-party license notices when adding or distributing dependencies.
 - Do not vendor large dependencies without a clear reason.
 - The planned use of musl, Toybox, Darling, Wine or Proton does not automatically grant permission to redistribute every component or binary; assess each dependency independently.
