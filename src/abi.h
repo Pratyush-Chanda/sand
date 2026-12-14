@@ -79,7 +79,12 @@ struct lx_regs { u64 nr, a0, a1, a2, a3, a4, a5, rip, rsp, rflags; };
 
 /* name service: lives in init, which is always task 0 */
 #define NS_TASK 0
-enum { NS_REGISTER = 0x200,   /* a,b = name (16 chars)    -> 0                    */
+enum { NS_REGISTER = 0x200,   /* a,b = name (16 chars) -> 0 / -1. A task may only claim its own program
+                                 name, compared as its 16-byte packed form (the kernel refuses any other
+                                 claim), and init binds the core service names to the servers it starts.
+                                 A name that is taken is never given to a different task; the owner may
+                                 register it again (idempotent). init watches for deaths and releases a
+                                 name when its owner dies, so a restarted server can take it back. */
        NS_LOOKUP };           /* a,b = name; waits until registered -> task id    */
 
 /* process manager protocol */

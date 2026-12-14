@@ -1,0 +1,127 @@
+[kernel] microkernel booting
+[kernel] initrd at 0x0000000000117000, 0x000000000008c000 bytes
+[kernel] started init id 00 cr3 0x0000000000400000
+[kernel] entering userspace
+[kernel] started console id 01 cr3 0x0000000000417000
+[kernel] started vfs id 02 cr3 0x000000000042e000
+[kernel] started procmgr id 03 cr3 0x0000000000449000
+[kernel] started linuxsrv id 04 cr3 0x0000000000461000
+[kernel] started launch id 05 cr3 0x000000000049c000
+[launch] up
+[kernel] started math id 06 cr3 0x00000000004c4000
+[kernel] started client-a id 07 cr3 0x00000000004da000
+[A] starting
+[A] hello from a shared page, no copy involved!
+[kernel] started client-b id 08 cr3 0x00000000004f0000
+[A] 1+10=11
+[A] 2+10=12
+[A] 3+10=13
+[B] starting
+[B] mmap big:-1
+[kernel] started fsdemo id 09 cr3 0x00000000004da000
+[B] 1*7=7
+[B] 2*7=14
+[pm] nope: -1
+[B] 3*7=21
+[kernel] task 'client-b' killed: vector 0x000000000000000e err 0x0000000000000005 cr2 0x0000000000100000 rip 0x00000000400002f5
+[B] poke kernel
+[kernel] started hello-raw id 10 cr3 0x00000000004f4000
+[raw] hello from a Linux binary
+[raw] getpid ok
+[fs] ls /
+  bin/
+  etc/
+  hello.txt
+  linux/
+[raw] brk ok
+[raw] mmap ok
+[lx] ENOSYS nr=999
+[raw] unknown syscall -> ENOSYS ok
+[fs] ls /etc
+  group
+  motd
+  passwd
+[kernel] started hello-musl id 07 cr3 0x000000000052a000
+[musl] hello: argc=1 argv0=/linux/hello-musl
+[musl] malloc ok: 1 2
+[fs] ls /bin
+  client-a
+  client-b
+  console
+  fsdemo
+  init
+  launch
+  linuxsrv
+  math
+  ns-srv
+  ns-test
+  procmgr
+  shell
+  vfs
+[kernel] started proc-test id 07 cr3 0x000000000052e000
+[fs] cat /etc/motd
+Welcome to the microkernel.
+Files are served by a userspace VFS server;
+bulk data moves by page grants, not copies.
+[fs] cat /hello.txt
+Hello from the initrd!
+[fs] stat /nope = -2
+[proc] fork + waitpid exit status         ok
+[proc] child writes do not reach parent   ok
+[proc] pipe()                             ok
+[proc] pipe read data                     ok
+[proc] pipe read EOF after writer exits   ok
+[proc] 20000 bytes through a small pipe   ok
+[proc] write without reader -> EPIPE      ok
+[proc] execve ran another program         ok
+[proc] its output arrived through the pipe ok
+[proc] execve of a missing file -> ENOENT ok
+[proc] execve of a non-executable file    ok
+[proc] kill(SIGKILL)                      ok
+[proc] child reported as killed by signal 9 ok
+[proc] wait without children -> ECHILD    ok
+[proc] kill of a missing pid -> ESRCH     ok
+[proc] 40 fork/wait cycles                ok
+[proc] nanosleep(250 ms) took 250..400 ms ok
+[proc] realtime clock is after 2025       ok
+[proc] gettimeofday and time() agree      ok
+[proc] parent sleeps on while a child spins ok
+[proc] the spinner can be killed          ok
+[proc] 3 children sleeping 400 ms: ~400 ms total ok
+[proc] all passed
+[kernel] started ns-test id 07 cr3 0x00000000004da000
+[ns] ok   reject console
+[ns] ok   owner console
+[ns] ok   reject vfs
+[ns] ok   owner vfs
+[ns] ok   reject procmgr
+[ns] ok   owner procmgr
+[ns] ok   reject linux
+[ns] ok   owner linux
+[ns] ok   reject shell
+[ns] ok   reject empty
+[ns] ok   reject 16char
+[ns] ok   own name
+[ns] ok   own again
+[ns] ok   own kept
+[kernel] started ns-srv id 08 cr3 0x00000000004f4000
+[ns] ok   srv up
+[ns] ok   srv bound
+[ns] ok   srv allowed
+[kernel] started ns-srv id 09 cr3 0x000000000050a000
+[ns] ok   srv2 up
+[ns] ok   srv2 refused
+[ns] ok   srv name kept
+[kernel] started ns-srv id 08 cr3 0x00000000004f4000
+[ns] ok   srv3 up
+[ns] ok   srv3 rebound
+[ns] ok   srv3 bound
+[kernel] started vfs id 08 cr3 0x00000000004f5000
+[ns] ok   vfs not taken
+[kernel] started math id 09 cr3 0x00000000004f4000
+[ns] ok   reject math
+[ns] ok   owner math
+[ns] ok   math works
+[ns] all passed
+[kernel] no runnable tasks - shutting down
+[kernel] frames leaked: 0

@@ -40,5 +40,8 @@ void _start(void) {
     run_linux("toybox sh -c 'ls / | wc -l'");                  /* a pipeline run by Toybox's shell */
     run_linux("toybox cat /nope");
     run_linux("toybox mkdir /newdir");
+    long t = pm_spawn(pm, "ns-test", 0, 0);              /* S4 regression test */
+    if (t >= 0) wait_dead(t);
+    else print16(console, "[test] no ns-test\n");
     sys_exit();
 }

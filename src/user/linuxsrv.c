@@ -1000,7 +1000,8 @@ static void handle(u64 tid) {
 }
 
 void _start(void) {
-    ns_register("linux");
+    /* init binds the "linux" service name to this task (the name is not this program's name),
+     * so there is nothing to register here: only a task's own program name may be claimed. */
     console = (u64)ns_lookup("console");
     vfs = (u64)ns_lookup("vfs");
     sys_watch();                                             /* learn when clients die */

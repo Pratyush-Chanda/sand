@@ -51,6 +51,7 @@ Run these from the `src/` directory:
 | `make run-shell` | Boot to the interactive serial shell. |
 | `make run-efi` | Build and boot the UEFI image under OVMF/QEMU. |
 | `make run-efi KERNEL_ARGS=interactive` | UEFI boot to the interactive shell. |
+| `make check-ns` | Boot the scripted demo and check the name service test's verdict (`ns-test`); fails if a check fails. |
 | `make clean` | Remove the `out/` build directory. |
 
 ## What to record when testing

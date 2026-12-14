@@ -748,6 +748,20 @@ static void deliver(struct task *to, int from, u64 tag, u64 a, u64 b,
 static void sys_send(struct task *me, struct regs *f) {
     u64 dest = f->rdi, tag = f->rsi, a = f->rdx, b = f->r10;
     u64 gva = f->r8, gn = f->r9 & 0xFFFFFFFFULL, gw = (f->r9 & GRANT_WRITE) ? 1 : 0;
+    if (dest == NS_TASK && tag == NS_REGISTER) {
+        /* Registering a name is a capability, not ambient authority: a task may only claim
+         * its own program name (the name its creator gave it at spawn). The core service
+         * names are bound by init to the servers it starts, so they can never be claimed
+         * here. Refuse instead of blocking, and never let init see a forged claim. */
+        union { u64 w[2]; char c[16]; } claim = { { a, b } }, own = { { 0, 0 } };
+        /* the same 16-byte form the userspace pack_name() uses: names are compared as their
+         * packed bytes, so a claim is exactly the packed form of the task's program name */
+        for (int i = 0; i < 16 && me->name[i]; i++) own.c[i] = me->name[i];
+        if (claim.w[0] != own.w[0] || claim.w[1] != own.w[1]) {
+            me->r.rax = (u64)-1;
+            return;
+        }
+    }
     if (dest >= MAX_TASKS || tasks[dest].state == T_DEAD || tasks[dest].state == T_FREE ||
         tasks[dest].state == T_NEW || tasks[dest].state == T_LXWAIT ||
         !grant_valid(me, gva, gn, (int)gw)) {

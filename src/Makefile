@@ -4,7 +4,7 @@ KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
 
-USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
 
 all: $(OUT)/kernel.elf $(OUT)/initrd.tar
@@ -113,5 +113,16 @@ run-shell: all
 
 clean:
 	rm -rf $(OUT)
+
+# ---- S4 regression: boot the demo session and check the name service test's verdict ----
+# QEMU exits with a non-zero status (isa-debug-exit), so the verdict in the log is what counts.
+check-ns: all
+	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/ns-check.log 2>&1 || true
+	@grep -q '\[ns\] all passed' $(OUT)/ns-check.log || { \
+	  echo "FAIL: the name service test did not pass:"; grep '\[ns\]' $(OUT)/ns-check.log || true; exit 1; }
+	@grep -q '\[ns\] FAIL' $(OUT)/ns-check.log && { echo "FAIL: a name service check failed"; exit 1; } || true
+	@echo "PASS: $$(grep -c '\[ns\] ok' $(OUT)/ns-check.log) name service checks passed"
 
 .PRECIOUS: $(OUT)/bin/%.o

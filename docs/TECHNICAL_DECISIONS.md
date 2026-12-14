@@ -1,6 +1,6 @@
 # Technical decisions and recorded preferences
 
-This file summarises choices discussed in the conversation screenshots. It records project direction, not proof that every idea has been implemented.
+This file summarises choices discussed in the conversation screenshots, plus implementation decisions made later in the repository. It records project direction, not proof that every idea has been implemented.
 
 ## 1. Build an OS, not a Linux distribution
 
@@ -39,3 +39,15 @@ The conversation used QEMU for BIOS and UEFI testing. The screenshots explicitly
 ## 9. Grow in dependency order
 
 The recorded roadmap prioritises address spaces, task spawning, ELF loading, VFS and process infrastructure before large compatibility layers. The next native milestones are writable storage, stronger Linux process/terminal semantics, kernel/server hardening, and broader ABI support. Graphics/desktop work is not a prerequisite for the first command-line Linux personality, but it is necessary for later GUI ambitions.
+
+## 10. Name registration is a capability, not ambient authority
+
+When S4 (name spoofing) was fixed, the decision was to split the problem into a kernel mechanism and a userspace policy, matching the rest of the architecture.
+
+The kernel holds only identity: a message that asks the name service to register a name may only carry the name the sending task's program was given at creation. The check happens in the send path, before the message is queued, so a forged claim is refused immediately instead of blocking a sender (which would have fed the S1 problem). The name is compared as its 16-byte packed form, the same form `pack_name()` produces, so a claim is exactly the packed program name and nothing else.
+
+The policy stays in the name service (`init`, in userspace): `init` binds the core service names to the servers it starts, so `console`, `vfs`, `procmgr` and `linux` can never be claimed by another task, and a name that is already taken is never given away. `init` also keeps the alias case (`linuxsrv` serves the name `linux`) as policy rather than bending the kernel rule.
+
+`init` watches for task deaths and releases the names of owners that die. Without this, the no-overwrite rule would have been a regression of its own: a server that restarts could never take its name back, and a dead owner would keep answering lookups with an id whose slot the kernel may later hand to an unrelated task. The kernel only recycles a slot once every watcher has seen the death, and `init` is a watcher, so a released name can never end up pointing at a different task that reused the slot. This also means a dead slot now waits on `init` reading its death notice, which is the S2 mechanism applied to one more task: `init` reads deaths continuously, but a name service that is itself stuck (S1) would hold slots as well. The remaining weakness is that a client may still hold an id it looked up before the owner died; that is the bare-task-id problem of S10, not a name-registration problem.
+
+Two consequences were accepted deliberately: the capability is the program name, so two instances of the same program are indistinguishable to the kernel (today the code behind a name is the same binary from the read-only initrd, so this is instance selection, not impersonation — a writable filesystem would need `procmgr` to grant names explicitly); and names are still bare task ids, so stale ids remain a problem under S10. A consequence of the same kind: a name that no core service owns is first-come-first-served between two instances of the same program, because `procmgr` lets any client start any program in `/bin`.

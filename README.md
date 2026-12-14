@@ -84,6 +84,7 @@ Build and run from `src/`:
     make run        # scripted demo boot under QEMU
     make run-shell  # interactive serial shell
     make run-efi    # UEFI boot (needs GRUB EFI tools, mtools and OVMF)
+    make check-ns   # boot the demo and check the name service test's verdict
 
 ## License
 

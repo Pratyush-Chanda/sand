@@ -23,7 +23,7 @@ The security notes refer to a 32 MiB frame pool and 16 task slots in the reviewe
 
 | Task / program | Current responsibility documented by the project |
 |---|---|
-| `init` | Starts the core services and then provides the name service. Core service registration and authority are security-sensitive. |
+| `init` | Starts the core services and then provides the name service. It binds the core service names (`console`, `vfs`, `procmgr`, `linux`) to the servers it starts; other programs register their own program name. Core service registration and authority are security-sensitive. |
 | `console` | Serial output, cooked line input/editing and console interrupt handling. It is not a complete terminal or graphical input stack. |
 | `vfs` | Read-only file service backed by files in the initrd tar archive. |
 | `procmgr` | Reads program files through the VFS, validates ELF images and creates tasks/address spaces. |
@@ -41,7 +41,9 @@ The initrd is a ustar archive. Native userspace executables are staged under `/b
 
 The intended service model is message-based. Clients discover services through the name service and communicate with task servers using kernel IPC. The source documentation describes page-grant operations for transferring mapped memory between tasks without copying. The receiver controls the granted page mapping; grants are constrained so a sender cannot select arbitrary pages or expose code/stack memory through the documented grant interface.
 
-The security review also identifies ambient task-ID IPC authority, blocking reply behaviour and weak service-name registration as current issues. These are not minor implementation details: service discovery, endpoint authority, reply semantics and resource limits are core security boundaries.
+The security review also identifies ambient task-ID IPC authority and blocking reply behaviour as current issues. These are not minor implementation details: service discovery, endpoint authority, reply semantics and resource limits are core security boundaries.
+
+Name registration itself is now a capability rather than ambient authority: the kernel refuses to deliver a registration whose claimed name is not the sender's own program name, the name service never gives an already-taken name to a different task, and it releases a name when its owner dies so a restarted server can take it back. See `SECURITY.md`, S4.
 
 ## Intended multi-personality layout
 
