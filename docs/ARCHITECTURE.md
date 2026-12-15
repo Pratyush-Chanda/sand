@@ -37,6 +37,8 @@ The source uses a Multiboot v1 kernel entry. The BIOS/QEMU path can load the ker
 
 The initrd is a ustar archive. Native userspace executables are staged under `/bin`; Linux-personality programs are staged under `/linux`. The VFS exposes the initrd contents read-only. The process manager loads native ELF64 programs. The Linux server handles system calls made by supported Linux ELF programs.
 
+An image is checked before anything of it is mapped: every loadable segment has to start inside the code window and fit in what is left of it, and those bounds are computed without additions that could wrap, so a broken image is refused instead of being loaded outside the window. See `SECURITY.md`, S13.
+
 ## Message and memory model
 
 The intended service model is message-based. Clients discover services through the name service and communicate with task servers using kernel IPC. The source documentation describes page-grant operations for transferring mapped memory between tasks without copying. The receiver controls the granted page mapping; grants are constrained so a sender cannot select arbitrary pages or expose code/stack memory through the documented grant interface.

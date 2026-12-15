@@ -15,6 +15,13 @@
 #define STACK_PAGES 16
 #define MAXARGS 32
 
+/* How big a loaded image may be. The kernel maps at most MAX_GRANT_PAGES (256) pages per
+ * sys_task_map call, so a segment bigger than that could never be mapped anyway; saying so
+ * here means a broken image is refused up front instead of after the memory for it has
+ * already been taken. */
+#define MAX_SEGMENT_BYTES (256ULL * 4096)      /* 1 MiB per segment */
+#define MAX_IMAGE_BYTES   (16ULL << 20)        /* 16 MiB per image */
+
 struct ehdr {
     u8 ident[16]; u16 type, machine; u32 version; u64 entry, phoff, shoff;
     u32 flags; u16 ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
@@ -114,14 +121,23 @@ static long load_program(struct launch *L) {
 
     tid = sys_task_create(L->name);
     if (tid < 0) { result = VFS_ENOMEM; goto out; }
-    u64 image_end = 0, phdr_va = 0;
+    u64 image_end = 0, phdr_va = 0, image_bytes = 0;
 
     for (int i = 0; i < eh->phnum; i++) {
         const struct phdr *ph = (const struct phdr *)(buf + eh->phoff + (u64)i * sizeof(struct phdr));
         if (ph->type != PT_LOAD || !ph->memsz) continue;
-        if (ph->filesz > ph->memsz || ph->offset > size || ph->filesz > size - ph->offset ||
-            ph->memsz > 0x10000000ULL || ph->vaddr < CODE_BASE || ph->vaddr + ph->memsz > CODE_END)
+        if (ph->filesz > ph->memsz || ph->offset > size || ph->filesz > size - ph->offset)
             goto fail;
+        /* Explicit bounds, checked so that no sum can wrap: the segment has to start
+         * inside the code window and has to fit in what is left of it. The old test
+         * "vaddr + memsz > CODE_END" wrapped for a vaddr near 2^64 and let the segment
+         * through, leaving the refusal to sys_mmap failing (ENOMEM) instead of an
+         * explicit rejection (ENOEXEC). */
+        if (ph->vaddr < CODE_BASE || ph->vaddr >= CODE_END) goto fail;
+        if (ph->memsz > CODE_END - ph->vaddr) goto fail;        /* no overflow: vaddr is already < CODE_END */
+        if (ph->memsz > MAX_SEGMENT_BYTES) goto fail;           /* one sys_task_map call maps at most 256 pages */
+        image_bytes += ph->memsz;                               /* cannot overflow: 16 segments of 1 MiB */
+        if (image_bytes > MAX_IMAGE_BYTES) goto fail;
         u64 start = ph->vaddr & ~0xFFFULL;
         u64 end = (ph->vaddr + ph->memsz + 0xFFF) & ~0xFFFULL;
         u64 np = (end - start) / 4096;

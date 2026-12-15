@@ -43,5 +43,8 @@ void _start(void) {
     long t = pm_spawn(pm, "ns-test", 0, 0);              /* S4 regression test */
     if (t >= 0) wait_dead(t);
     else print16(console, "[test] no ns-test\n");
+    long e = pm_spawn(pm, "elf-test", 0, 0);            /* S13 regression test */
+    if (e >= 0) wait_dead(e);
+    else print16(console, "[test] no elf-test\n");
     sys_exit();
 }

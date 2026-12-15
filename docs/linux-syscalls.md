@@ -20,7 +20,7 @@ it does not implement, which is the work queue for new programs.
 | Syscalls | How |
 |----------|-----|
 | `fork`, `vfork`, `clone` (without `CLONE_THREAD`) | the kernel copies the program's memory (writable pages copied, read-only ones shared); `vfork` is a plain fork, so the child does not share memory |
-| `execve` | `procmgr` builds the new image; the kernel swaps it into the running task, keeping the pid and descriptors; close-on-exec is honoured |
+| `execve` | `procmgr` builds the new image; the kernel swaps it into the running task, keeping the pid and descriptors; close-on-exec is honoured. A missing file gives `ENOENT` and a file without the executable bit gives `EACCES`; an executable file that is not a loadable image gives `ENOEXEC`, and so does an image whose segments do not fit the code window — a broken image is refused as such, not as a memory error |
 | `wait4` (`waitpid`, `wait`) | exit codes and "killed by signal N"; zombies kept until the parent waits; `WNOHANG` works |
 | `pipe`, `pipe2` | 4 KiB pipes; a reader waits for data or end-of-file, a writer waits when the pipe is full |
 | `kill` | there are no signal handlers, so every signal except the ignorable ones (SIGCHLD, SIGCONT, stops, SIGURG, SIGWINCH) terminates the target |

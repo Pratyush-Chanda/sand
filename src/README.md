@@ -13,6 +13,7 @@ GRUB's EFI tools, mtools and OVMF (for UEFI).
     make run-shell                    # boots to a prompt on this terminal (Ctrl-A X quits QEMU)
     make run-efi                      # the same kernel via UEFI; add KERNEL_ARGS=interactive for the shell
     make check-ns                     # boot the demo and check the name service test's verdict
+    make check-elf                    # boot the demo and check the ELF loader test's verdict
 
 Fedora/Nobara: `sudo dnf install gcc make binutils nasm qemu-system-x86 musl-gcc grub2-tools-extra
 grub2-efi-x64-modules mtools edk2-ovmf`. Debian/Ubuntu: `gcc make binutils nasm qemu-system-x86 musl-tools

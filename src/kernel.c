@@ -437,6 +437,11 @@ struct elf64_phdr { u32 type, flags; u64 offset, vaddr, paddr, filesz, memsz, al
 #define PT_LOAD 1
 #define PF_W    2
 
+/* An image may not be bigger than this. The frame pool is 32 MiB, so a bigger one could
+ * never be loaded anyway; saying so here refuses a broken image as such instead of
+ * leaving it to the allocator running out of frames. */
+#define MAX_ELF_IMAGE (16ULL << 20)
+
 static int load_elf(struct task *t, const u8 *f, u64 size, u64 *entry) {
     if (size < sizeof(struct elf64_ehdr)) return -1;
     const struct elf64_ehdr *eh = (const struct elf64_ehdr *)f;
@@ -447,13 +452,20 @@ static int load_elf(struct task *t, const u8 *f, u64 size, u64 *entry) {
     if (eh->phoff > size || (u64)eh->phnum * sizeof(struct elf64_phdr) > size - eh->phoff) return -1;
     if (eh->entry < USER_MIN || eh->entry >= ELF_MAX) return -1;
 
+    u64 image_bytes = 0;
     for (int i = 0; i < eh->phnum; i++) {
         const struct elf64_phdr *ph =
             (const struct elf64_phdr *)(f + eh->phoff + (u64)i * sizeof(struct elf64_phdr));
         if (ph->type != PT_LOAD || ph->memsz == 0) continue;
         if (ph->filesz > ph->memsz || ph->offset > size || ph->filesz > size - ph->offset) return -1;
-        if (ph->vaddr < USER_MIN || ph->memsz > 0x10000000ULL || ph->vaddr + ph->memsz > ELF_MAX)
-            return -1;
+        /* Explicit bounds, checked so that no sum can wrap: the segment has to start
+         * inside the window and has to fit in what is left of it. "vaddr + memsz" wrapped
+         * for a vaddr near 2^64 and let the segment through. */
+        if (ph->vaddr < USER_MIN || ph->vaddr >= ELF_MAX) return -1;
+        if (ph->memsz > ELF_MAX - ph->vaddr) return -1;          /* no overflow: vaddr is already < ELF_MAX */
+        if (ph->memsz > MAX_ELF_IMAGE) return -1;
+        image_bytes += ph->memsz;                                /* cannot overflow: 16 segments of 16 MiB */
+        if (image_bytes > MAX_ELF_IMAGE) return -1;
 
         u64 start = ph->vaddr & ~0xFFFULL;
         u64 end = (ph->vaddr + ph->memsz + 0xFFF) & ~0xFFFULL;
@@ -845,9 +857,12 @@ static void sys_task_create(struct task *me, struct regs *f) {
 
 static int task_map_range_ok(u64 dst, u64 n) {
     if (dst & 0xFFF || !n || n > MAX_GRANT_PAGES) return 0;
-    u64 end = dst + n * 4096;
-    int code  = dst >= UVIRT_CODE_BASE && end <= ELF_MAX;
-    int stack = dst >= UVIRT_STACK_TOP - USTACK_PAGES * 4096ULL && end <= UVIRT_STACK_TOP;
+    u64 bytes = n * 4096;
+    /* The end of the range is worked out by subtraction: "dst + bytes" wrapped for a dst
+     * near 2^64 and made a destination outside every window look like a legal one. */
+    int code  = dst >= UVIRT_CODE_BASE && dst <= ELF_MAX && bytes <= ELF_MAX - dst;
+    int stack = dst >= UVIRT_STACK_TOP - USTACK_PAGES * 4096ULL && dst <= UVIRT_STACK_TOP &&
+                bytes <= UVIRT_STACK_TOP - dst;
     return code || stack;
 }
 

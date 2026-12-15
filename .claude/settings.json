@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm lint)",
+      "Bash(pnpm typecheck)",
+      "Bash(supabase status)",
+      "Bash(command -v *)",
+      "Bash(nasm -v)",
+      "Bash(qemu-system-x86_64 --version)",
+      "Bash(gcc --version)",
+      "Bash(supabase --version)"
+    ]
+  }
+}

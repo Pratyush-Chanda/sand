@@ -52,7 +52,15 @@ Run these from the `src/` directory:
 | `make run-efi` | Build and boot the UEFI image under OVMF/QEMU. |
 | `make run-efi KERNEL_ARGS=interactive` | UEFI boot to the interactive shell. |
 | `make check-ns` | Boot the scripted demo and check the name service test's verdict (`ns-test`); fails if a check fails. |
+| `make check-elf` | Boot the scripted demo and check the ELF loader test's verdict (`elf-test`); fails if a check fails. |
 | `make clean` | Remove the `out/` build directory. |
+
+## The broken images the ELF test loads
+
+The initrd carries two deliberately malformed ELF images (`bad-big` and `bad-wrap`) so that the
+loader test has something to refuse. They are written by `tools/mkbadelf.c`, a small host program
+built with the ordinary GCC during `make` and written into the staged `/bin` directory; no broken
+binary is kept in the source tree.
 
 ## What to record when testing
 

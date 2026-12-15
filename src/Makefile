@@ -4,7 +4,7 @@ KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
 
-USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv elf-test
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
 
 all: $(OUT)/kernel.elf $(OUT)/initrd.tar
@@ -52,12 +52,18 @@ $(OUT)/linux/hello-raw: $(OUT)/linux/hello-raw.o user/user.ld
 $(addprefix $(OUT)/linux/,hello-musl proc-test spin): $(OUT)/linux/%: linux-tests/%.c | $(OUT)/linux
 	$(MUSL_GCC) -static -O2 -Wl,-Ttext-segment=0x40000000 -Wl,-z,max-page-size=4096 $< -o $@
 
+# ---- broken ELF images for the S13 regression test (built here, never committed) ----
+# The host compiler builds this one ordinary program; it only writes bytes.
+$(OUT)/mkbadelf: tools/mkbadelf.c | $(OUT)
+	gcc -O2 -o $@ $<
+
 # ---- initrd: a ustar tar archive = programs in bin/ + everything in rootfs/ ----------
 ROOTFS_FILES = $(shell find rootfs -type f 2>/dev/null)
 
-$(OUT)/initrd.tar: $(USER_ELFS) $(LINUX_ELFS) $(LINUX_BIN) $(ROOTFS_FILES)
+$(OUT)/initrd.tar: $(USER_ELFS) $(LINUX_ELFS) $(LINUX_BIN) $(ROOTFS_FILES) $(OUT)/mkbadelf
 	rm -rf $(OUT)/stage && mkdir -p $(OUT)/stage
 	mkdir -p $(OUT)/stage/bin $(OUT)/stage/linux && cp $(USER_ELFS) $(OUT)/stage/bin/ && cp $(LINUX_ELFS) $(LINUX_BIN) $(OUT)/stage/linux/
+	$(OUT)/mkbadelf $(OUT)/stage/bin                     # the malformed images the ELF test loads
 	cp -r rootfs/. $(OUT)/stage/
 	cd $(OUT)/stage && tar --format=ustar -cf ../initrd.tar $$(find . -type f | sed 's|^\./||' | sort)
 
@@ -124,5 +130,16 @@ check-ns: all
 	  echo "FAIL: the name service test did not pass:"; grep '\[ns\]' $(OUT)/ns-check.log || true; exit 1; }
 	@grep -q '\[ns\] FAIL' $(OUT)/ns-check.log && { echo "FAIL: a name service check failed"; exit 1; } || true
 	@echo "PASS: $$(grep -c '\[ns\] ok' $(OUT)/ns-check.log) name service checks passed"
+
+# ---- S13 regression: boot the demo session and check the ELF loader test's verdict ----
+# QEMU exits with a non-zero status (isa-debug-exit), so the verdict in the log is what counts.
+check-elf: all
+	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/elf-check.log 2>&1 || true
+	@grep -q '\[elf\] all passed' $(OUT)/elf-check.log || { \
+	  echo "FAIL: the ELF loader test did not pass:"; grep '\[elf\]' $(OUT)/elf-check.log || true; exit 1; }
+	@grep -q '\[elf\] FAIL' $(OUT)/elf-check.log && { echo "FAIL: an ELF loader check failed"; exit 1; } || true
+	@echo "PASS: $$(grep -c '\[elf\] ok' $(OUT)/elf-check.log) ELF loader checks passed"
 
 .PRECIOUS: $(OUT)/bin/%.o
