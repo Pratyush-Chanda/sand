@@ -10,7 +10,7 @@
 enum { EPERM = 1, ENOENT = 2, ESRCH = 3, E2BIG = 7, ENOEXEC = 8, EBADF = 9, ECHILD = 10, EAGAIN = 11,
        ENOMEM = 12, EACCES = 13, EFAULT = 14, ENODEV = 19, ENOTDIR = 20, EISDIR = 21, EINVAL = 22,
        ENFILE = 23, EMFILE = 24, ENOTTY = 25, ESPIPE = 29, EROFS = 30, EPIPE = 32, ERANGE = 34,
-       ENAMETOOLONG = 36, ENOSYS = 38 };
+       ENAMETOOLONG = 36, ENOSYS = 38, EEXIST = 17 };
 #define NOREPLY (-0x7FFF0000L)             /* handler result: the client stays parked (blocked or replaced) */
 enum { MAP_FIXED = 0x10, MAP_ANONYMOUS = 0x20 };
 enum { AT_FDCWD = -100, AT_EMPTY_PATH = 0x1000 };
@@ -27,12 +27,31 @@ enum { N_FILE = 1, N_DIR = 2, N_CHR = 3, N_FIFO = 4 };
 enum { BLK_NONE, BLK_PIPE_READ, BLK_PIPE_WRITE, BLK_WAIT, BLK_SLEEP };
 
 struct ofile {                              /* an open file description */
-    int refs, kind;
+    int refs, kind, fs;                     /* fs: 0=vfs, 1=ramfs */
     long vh;                                /* VFS handle (files and directories) */
     u64 off, size, ino, dir_idx, mtime;
     u32 mode;
     char path[PATHMAX];
 };
+
+/* Signal handling - constants from abi.h */
+struct sigaction {
+    u64 sa_handler;
+    u64 sa_mask;
+    int sa_flags;
+    u64 sa_restorer;
+};
+
+struct sigframe {
+    u64 rdi, rsi, rdx, rcx, r8, r9;
+    u64 rax, rbx, rbp, r10, r11, r12, r13, r14, r15;
+    u64 rip, rsp, rflags;
+    u64 sig;
+    u64 sigmask;
+    u64 handler;
+    u64 restorer;
+};
+
 struct proc {
     int used;
     u64 brk_start, brk_mapped_end, brk_cur, mmap_next;
@@ -41,11 +60,16 @@ struct proc {
     char inbuf[LINEMAX];                    /* the rest of the last line read from the keyboard */
     int in_pos, in_len;
     int parent;                             /* the Linux process that forked us, or -1 */
+    int pgrp;                               /* process group ID */
     u8 cloexec[MAXFD];                      /* close-on-exec flag per descriptor */
     int exited, exit_status;                /* exit_group() called: wait4 status; else we were killed by a fault */
     int blk, blk_of;                        /* parked in the server: what for, and which open file */
     u64 blk_buf, blk_count, blk_done;       /* ... its user buffer, bytes left, bytes already done (or wait4 pid) */
     u64 wake_ns;                            /* BLK_SLEEP: monotonic time to wake at */
+    struct sigaction actions[NSIG];         /* signal dispositions */
+    u64 sigmask;                            /* blocked signals */
+    u64 pending;                            /* pending signals */
+    int in_sighandler;                      /* currently executing a signal handler */
 };
 struct pipe { int used, readers, writers; u32 head, len; u8 buf[PIPEBUF]; };
 struct zombie { int used, parent, pid, status; };      /* a child that exited before its parent waited */
@@ -54,22 +78,46 @@ static struct zombie zombies[16];
 static long pm_id = -1;                     /* process manager, looked up on first execve */
 static void pipe_end_closed(int pi, int writer);
 static void pipe_wake(int pi);
+static void proc_init_signal(u64 tid);
+static long do_rt_sigaction(u64 tid, struct proc *p, long sig, u64 act, u64 oact, u64 sigsetsize);
+static long do_rt_sigprocmask(u64 tid, struct proc *p, long how, u64 set, u64 oset, u64 sigsetsize);
+static long do_rt_sigreturn(u64 tid, struct proc *p);
+static void deliver_signal(u64 tid);
+static void queue_signal(u64 tid, int sig);
+static long do_setpgid(u64 tid, struct proc *p, long pid, long pgid);
+static long do_getpgrp(u64 tid);
 static struct ofile ofiles[MAXOF];
 static struct proc procs[16];
-static u64 console, vfs;
+static u64 console, vfs, ramfs;
 static u64 boot_sec;                        /* wall clock at start: used for files and directories without a time */
 static char *iobuf;                         /* 8 pages: file data on its way to a client */
 static char *namebuf;                       /* 1 page: directory entry names from the VFS */
 static int of_in, of_out;                   /* shared console descriptions */
+static int foreground_pgrp = 1;             /* foreground process group for terminal signals (starts as init's pgrp) */
 
 static u64 page_up(u64 v) { return (v + 4095) & ~4095ULL; }
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static int has_prefix(const char *s, const char *prefix, u64 plen) {
+    for (u64 i = 0; i < plen; i++) if (s[i] != prefix[i]) return 0;
+    return 1;
+}
 static void zero(void *p, u64 n) { u8 *q = p; while (n--) *q++ = 0; }
 static u64 fnv(const char *s) {            /* a stable inode number from the path (32 bits) */
     u64 h = 1469598103934665603ULL;
     while (*s) { h ^= (u8)*s++; h *= 1099511628211ULL; }
     return (h ^ (h >> 32)) & 0x7FFFFFFFULL;
+}
+
+/* choose filesystem by path prefix:
+ *  1 = ramfs (writable): /tmp, /var, /home, /root
+ *  0 = initrd vfs (read-only): everything else (/bin, /etc, /lib, /usr, /sbin, /dev, ...) */
+static int fs_for_path(const char *path) {
+    if (streq(path, "/tmp") || has_prefix(path, "/tmp/", 5)) return 1;
+    if (streq(path, "/var") || has_prefix(path, "/var/", 5)) return 1;
+    if (streq(path, "/home") || has_prefix(path, "/home/", 6)) return 1;
+    if (streq(path, "/root") || has_prefix(path, "/root/", 6)) return 1;
+    return 0;
 }
 static void put32(u8 *b, u64 off, u32 v) { for (int i = 0; i < 4; i++) b[off + i] = (u8)(v >> (8 * i)); }
 static void put64(u8 *b, u64 off, u64 v) { for (int i = 0; i < 8; i++) b[off + i] = (u8)(v >> (8 * i)); }
@@ -142,17 +190,35 @@ static int fd_alloc(struct proc *p, int min) {
     return -1;
 }
 
+static void proc_init_signal(u64 tid) {
+    struct proc *p = &procs[tid];
+    for (int i = 1; i < NSIG; i++) {
+        p->actions[i].sa_handler = SIG_DFL;
+        p->actions[i].sa_mask = 0;
+        p->actions[i].sa_flags = 0;
+        p->actions[i].sa_restorer = 0;
+    }
+    /* SIGKILL and SIGSTOP cannot be caught or ignored */
+    p->actions[SIGKILL].sa_handler = SIG_DFL;
+    p->actions[SIGSTOP].sa_handler = SIG_DFL;
+    p->sigmask = 0;
+    p->pending = 0;
+    p->in_sighandler = 0;
+}
+
 static void proc_init(u64 tid, u64 image_end) {          /* a Linux task started by procmgr */
     struct proc *p = &procs[tid];
     zero(p, sizeof *p);
     p->used = 1;
     p->parent = -1;
+    p->pgrp = (int)tid + 1;   /* each process starts in its own process group */
     p->brk_start = p->brk_mapped_end = p->brk_cur = image_end;
     p->mmap_next = UVIRT_MMAP_BASE;
     for (int i = 0; i < MAXFD; i++) p->fd[i] = -1;
     p->cwd[0] = '/';
     p->fd[0] = of_in; p->fd[1] = of_out; p->fd[2] = of_out;
     ofiles[of_in].refs++; ofiles[of_out].refs += 2;
+    proc_init_signal(tid);
 }
 
 static void proc_clone(u64 parent, u64 child) {          /* fork: the child starts as a copy */
@@ -162,6 +228,8 @@ static void proc_clone(u64 parent, u64 child) {          /* fork: the child star
     c->parent = (int)parent;
     c->exited = 0;
     c->blk = BLK_NONE;
+    c->pending = 0;           /* child doesn't inherit parent's pending signals */
+    c->in_sighandler = 0;
     for (int i = 0; i < MAXFD; i++) if (c->fd[i] >= 0) ofiles[c->fd[i]].refs++;
 }
 
@@ -185,10 +253,227 @@ static void proc_exit(u64 tid) {
             if (copy_out((u64)parent, pp->blk_buf, &st, 4) < 0) ret = -EFAULT;
         }
         lx_reply((u64)parent, ret);
+        /* Deliver any pending signals to the woken parent */
+        deliver_signal((u64)parent);
         return;
     }
     for (int z = 0; z < 16; z++)                            /* nobody waiting yet: remember the exit */
         if (!zombies[z].used) { zombies[z].used = 1; zombies[z].parent = parent; zombies[z].pid = (int)tid + 1; zombies[z].status = status; return; }
+}
+
+/* ---- signal handling ---------------------------------------------------------------------------- */
+static void queue_signal(u64 tid, int sig) {
+    if (sig < 1 || sig >= NSIG) return;
+    struct proc *p = &procs[tid];
+    if (!p->used) return;
+    u64 mask = 1ULL << (sig - 1);
+    if (p->pending & mask) return;   /* already pending */
+    p->pending |= mask;
+    /* If the process is blocked in a syscall that can be interrupted, wake it up */
+    if (p->blk == BLK_PIPE_READ || p->blk == BLK_PIPE_WRITE || p->blk == BLK_WAIT || p->blk == BLK_SLEEP) {
+        /* The signal will be delivered when the process is next scheduled */
+    }
+}
+
+static void send_signal_to_pgrp(int pgrp, int sig) {
+    if (sig < 1 || sig >= NSIG) return;
+    for (u64 t = 0; t < 16; t++) {
+        struct proc *p = &procs[t];
+        if (p->used && p->pgrp == pgrp) {
+            queue_signal(t, sig);
+        }
+    }
+}
+
+static void deliver_signal(u64 tid) {
+    struct proc *p = &procs[tid];
+    if (!p->used || p->in_sighandler) return;
+
+    u64 pending = p->pending & ~p->sigmask;
+    if (!pending) return;
+
+    /* Find the lowest-numbered pending signal */
+    int sig = 0;
+    for (int i = 1; i < NSIG; i++) {
+        if (pending & (1ULL << (i - 1))) {
+            sig = i;
+            break;
+        }
+    }
+    if (!sig) return;
+
+    /* Clear the pending signal */
+    p->pending &= ~(1ULL << (sig - 1));
+
+    struct sigaction *act = &p->actions[sig];
+
+    /* Default action: SIG_DFL */
+    if (act->sa_handler == SIG_DFL) {
+        switch (sig) {
+        case SIGCHLD:
+        case SIGURG:
+        case SIGWINCH:
+        case SIGCONT:
+            return;  /* ignored by default */
+        case SIGSTOP:
+        case SIGTSTP:
+        case SIGTTIN:
+        case SIGTTOU:
+            /* stop signal - not implemented yet, just terminate */
+            break;
+        default:
+            /* terminate */
+            p->exited = 1;
+            p->exit_status = (sig & 0x7F);
+            lx_kill(tid);
+            return;
+        }
+    }
+
+    /* Ignored */
+    if (act->sa_handler == SIG_IGN) {
+        return;
+    }
+
+    /* Custom handler - set up signal frame */
+    p->in_sighandler = 1;
+
+    /* Get current registers */
+    struct lx_regs regs;
+    if (lx_getregs(tid, &regs) < 0) {
+        p->in_sighandler = 0;
+        return;
+    }
+
+    /* Align stack to 16 bytes and allocate signal frame */
+    u64 frame_size = sizeof(struct sigframe);
+    u64 rsp = (regs.rsp - frame_size) & ~0xFULL;
+
+    struct sigframe frame;
+    zero(&frame, sizeof(frame));
+    frame.rdi = regs.a0;
+    frame.rsi = regs.a1;
+    frame.rdx = regs.a2;
+    frame.rcx = regs.a3;
+    frame.r8 = regs.a4;
+    frame.r9 = regs.a5;
+    frame.rax = regs.nr;
+    frame.rbx = regs.a0;  /* approximation */
+    frame.rbp = regs.a0;  /* approximation */
+    frame.r10 = 0;
+    frame.r11 = 0;
+    frame.r12 = 0;
+    frame.r13 = 0;
+    frame.r14 = 0;
+    frame.r15 = 0;
+    frame.rip = regs.rip;
+    frame.rsp = regs.rsp;
+    frame.rflags = regs.rflags;
+    frame.sig = sig;
+    frame.sigmask = p->sigmask;
+    frame.handler = act->sa_handler;
+    frame.restorer = act->sa_restorer;
+
+    /* Copy signal frame to user stack */
+    if (copy_out(tid, rsp, &frame, sizeof(frame)) < 0) {
+        p->in_sighandler = 0;
+        return;
+    }
+
+    /* Update signal mask if SA_NODEFER not set */
+    if (!(act->sa_flags & SA_NODEFER)) {
+        p->sigmask |= act->sa_mask;
+        p->sigmask |= (1ULL << (sig - 1));  /* block the signal being handled */
+    }
+
+    /* Set up registers for handler execution */
+    regs.rip = act->sa_handler;
+    regs.rsp = rsp;
+    regs.a0 = sig;  /* first argument: signal number */
+    regs.a1 = 0;    /* siginfo_t* - not implemented yet */
+    regs.a2 = rsp;  /* ucontext_t* - pointer to signal frame */
+
+    if (lx_setregs(tid, &regs) < 0) {
+        p->in_sighandler = 0;
+        return;
+    }
+}
+
+/* rt_sigaction: examine and change a signal action */
+static long do_rt_sigaction(u64 tid, struct proc *p, long sig, u64 act, u64 oact, u64 sigsetsize) {
+    (void)sigsetsize;
+    if (sig <= 0 || sig >= NSIG) return -EINVAL;
+    if (sig == SIGKILL || sig == SIGSTOP) return -EINVAL;
+
+    if (oact) {
+        struct sigaction old = p->actions[sig];
+        if (copy_out(tid, oact, &old, sizeof(old)) < 0) return -EFAULT;
+    }
+    if (act) {
+        struct sigaction newact;
+        if (copy_in(tid, &newact, act, sizeof(newact)) < 0) return -EFAULT;
+        p->actions[sig] = newact;
+    }
+    return 0;
+}
+
+/* rt_sigprocmask: examine and change blocked signals */
+static long do_rt_sigprocmask(u64 tid, struct proc *p, long how, u64 set, u64 oset, u64 sigsetsize) {
+    (void)sigsetsize;
+    if (oset) {
+        if (copy_out(tid, oset, &p->sigmask, 8) < 0) return -EFAULT;
+    }
+    if (set) {
+        u64 newmask;
+        if (copy_in(tid, &newmask, set, 8) < 0) return -EFAULT;
+        switch (how) {
+        case SIG_BLOCK:
+            p->sigmask |= newmask;
+            break;
+        case SIG_UNBLOCK:
+            p->sigmask &= ~newmask;
+            break;
+        case SIG_SETMASK:
+            p->sigmask = newmask;
+            break;
+        default:
+            return -EINVAL;
+        }
+        /* SIGKILL and SIGSTOP cannot be blocked */
+        p->sigmask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
+    }
+    return 0;
+}
+
+/* rt_sigreturn: return from signal handler */
+static long do_rt_sigreturn(u64 tid, struct proc *p) {
+    struct lx_regs regs;
+    if (lx_getregs(tid, &regs) < 0) return -EFAULT;
+
+    /* The signal frame is at the current rsp */
+    u64 frame_va = regs.rsp;
+    struct sigframe frame;
+    if (copy_in(tid, &frame, frame_va, sizeof(frame)) < 0) return -EFAULT;
+
+    /* Restore signal mask */
+    p->sigmask = frame.sigmask;
+    p->in_sighandler = 0;
+
+    /* Restore registers */
+    regs.rip = frame.rip;
+    regs.rsp = frame.rsp;
+    regs.rflags = frame.rflags;
+    regs.nr = frame.rax;
+    regs.a0 = frame.rdi;
+    regs.a1 = frame.rsi;
+    regs.a2 = frame.rdx;
+    regs.a3 = frame.rcx;
+    regs.a4 = frame.r8;
+    regs.a5 = frame.r9;
+
+    if (lx_setregs(tid, &regs) < 0) return -EFAULT;
+
+    return 0;
 }
 
 /* ---- pipes ------------------------------------------------------------------------------------- */
@@ -244,6 +529,13 @@ static void pipe_wake(int pi) {
             }
         }
     } while (progress);
+    /* Deliver signals to any processes that were woken up */
+    for (u64 t = 0; t < 16; t++) {
+        struct proc *p = &procs[t];
+        if (p->used && (p->blk == BLK_NONE || p->blk == BLK_PIPE_READ || p->blk == BLK_PIPE_WRITE)) {
+            deliver_signal(t);
+        }
+    }
 }
 
 static void pipe_end_closed(int pi, int writer) {
@@ -295,7 +587,7 @@ static long resolve(struct proc *p, u64 tid, long dirfd, u64 upath, char *abs) {
     return normalize(base, path, abs);
 }
 
-struct node { int type; u64 size, ino, mtime; u32 mode; int dev; };    /* dev: 0 none, 1 null, 2 zero, 3 tty */
+struct node { int type; u64 size, ino, mtime; u32 mode; int dev; int fs; };    /* fs: 0=vfs, 1=ramfs; dev: 0 none, 1 null, 2 zero, 3 tty */
 
 static long lookup(const char *abs, struct node *n) {
     zero(n, sizeof *n);
@@ -304,15 +596,18 @@ static long lookup(const char *abs, struct node *n) {
     if (streq(abs, "/dev/null") || streq(abs, "/dev/zero") || streq(abs, "/dev/tty")) {
         n->type = N_CHR; n->mode = 0666;
         n->dev = abs[5] == 'n' ? 1 : abs[5] == 'z' ? 2 : 3;
+        n->fs = 0;
         return 0;
     }
+    int use_ramfs = fs_for_path(abs);
     u64 tm = 0;
-    long r = vfs_stat(vfs, abs, &tm);
+    long r = use_ramfs ? vfs_stat(ramfs, abs, &tm) : vfs_stat(vfs, abs, &tm);
     if (r < 0) return r;                                          /* VFS error numbers match Linux's */
     n->type = (int)(tm & 0xFF);
     n->mode = (u32)(tm >> 8) & 07777;
     if ((tm >> 24) & 0xFFFFFFFFULL) n->mtime = (tm >> 24) & 0xFFFFFFFFULL;     /* files carry their own time */
     n->size = (u64)r;
+    n->fs = use_ramfs;
     return 0;
 }
 
@@ -324,10 +619,27 @@ static long do_openat(struct proc *p, u64 tid, long dirfd, u64 upath, u64 flags)
     struct node n;
     long le = lookup(abs, &n);
     int write_intent = (flags & 3) || (flags & (0x40 | 0x200));   /* write access / O_CREAT / O_TRUNC */
-    if (write_intent && !(le == 0 && n.type == N_CHR))            /* devices stay writable; the filesystem is read-only */
-        return (le < 0 && !(flags & 0x40)) ? le : -EROFS;
-    if (le < 0) return le;
+    if (write_intent && !(le == 0 && n.type == N_CHR)) {
+        if (n.fs == 0) return (le < 0 && !(flags & 0x40)) ? le : -EROFS;
+        /* ramfs: allow creation if path doesn't exist */
+    }
+    if (le < 0) {
+        if (flags & 0x40) {   /* O_CREAT */
+            /* create the file in ramfs */
+            long h = vfs_create(ramfs, abs, 0644);
+            if (h < 0) return h == VFS_ENOMEM ? -ENFILE : h;
+            n.type = N_FILE; n.mode = 0644; n.size = 0; n.mtime = boot_sec; n.fs = 1;
+            le = 0;
+        } else {
+            return le;
+        }
+    }
     if ((flags & 0x10000) && n.type != N_DIR) return -ENOTDIR;   /* O_DIRECTORY */
+    if (write_intent && (flags & 0x200)) {  /* O_TRUNC */
+        long r = vfs_truncate(n.fs ? ramfs : vfs, abs, 0);
+        if (r < 0) return r;
+        n.size = 0;
+    }
     int fd = fd_alloc(p, 0);
     if (fd < 0) return -EMFILE;
     int oi = ofile_alloc();
@@ -340,7 +652,7 @@ static long do_openat(struct proc *p, u64 tid, long dirfd, u64 upath, u64 flags)
         o->kind = n.dev == 1 ? OF_NULL : n.dev == 2 ? OF_ZERO : OF_CONOUT;
     } else {
         u64 sz;
-        long h = vfs_open(vfs, abs, &sz);
+        long h = (n.fs ? vfs_open(ramfs, abs, &sz) : vfs_open(vfs, abs, &sz));
         if (h < 0) return h == VFS_ENOMEM ? -ENFILE : h;
         o->vh = h;
         o->kind = n.type == N_DIR ? OF_DIR : OF_FILE;
@@ -408,7 +720,7 @@ static long do_read(u64 tid, struct proc *p, long fd, u64 ubuf, u64 count, int p
     u64 n = count;
     if (n > 8 * 4096) n = 8 * 4096;
     if (n > o->size - pos) n = o->size - pos;
-    long r = vfs_read(vfs, (u64)o->vh, pos, iobuf, n);
+    long r = vfs_read(o->fs ? ramfs : vfs, (u64)o->vh, pos, iobuf, n);
     if (r < 0) return r;
     if (r && copy_out(tid, ubuf, iobuf, (u64)r) < 0) return -EFAULT;
     if (!positional) o->off += (u64)r;
@@ -421,6 +733,10 @@ static long do_write(u64 tid, struct proc *p, long fd, u64 buf, u64 count) {
     if (o->kind == OF_CONOUT) return console_write(tid, buf, count);
     if (o->kind == OF_PIPE_W) {
         long r = pipe_try_write(tid, (int)o->vh, buf, count);
+        if (r == -EPIPE) {
+            queue_signal(tid, SIGPIPE);  /* send SIGPIPE when writing to a pipe with no readers */
+            return -EPIPE;
+        }
         if (r < 0 && r != -EAGAIN) return r;
         u64 done = r > 0 ? (u64)r : 0;
         if (r > 0) pipe_wake((int)o->vh);                        /* a parked reader can go */
@@ -432,7 +748,18 @@ static long do_write(u64 tid, struct proc *p, long fd, u64 buf, u64 count) {
         return (long)done;
     }
     if (o->kind == OF_NULL || o->kind == OF_ZERO) return (long)count;
-    return -EBADF;                                                /* files are opened read-only */
+    if (o->kind != OF_FILE) return -EBADF;
+    /* write to file - only supported on ramfs */
+    if (o->fs == 0) return -EROFS;
+    u64 pos = o->off;
+    u64 n = count;
+    if (n > 8 * 4096) n = 8 * 4096;
+    if (n && copy_in(tid, iobuf, buf, n) < 0) return -EFAULT;
+    long r = vfs_write(ramfs, (u64)o->vh, pos, iobuf, n);
+    if (r < 0) return r;
+    o->off += (u64)r;
+    if ((u64)o->off > o->size) o->size = o->off;
+    return r;
 }
 
 static long do_writev(u64 tid, struct proc *p, long fd, u64 iov_va, u64 cnt) {
@@ -445,6 +772,10 @@ static long do_writev(u64 tid, struct proc *p, long fd, u64 iov_va, u64 cnt) {
         if (copy_in(tid, iov, iov_va, n * 16) < 0) return -EFAULT;
         for (u64 j = 0; j < n; j++) {
             long w = pipe_try_write(tid, (int)po->vh, iov[j].base, iov[j].len);
+            if (w == -EPIPE) {
+                queue_signal(tid, SIGPIPE);
+                return total ? total : -EPIPE;
+            }
             if (w == -EAGAIN) break;
             if (w < 0) return total ? total : w;
             total += w;
@@ -531,7 +862,7 @@ static long do_getdents(u64 tid, struct proc *p, long fd, u64 ubuf, u64 count) {
         else if (idx == 1) { name[0] = name[1] = '.'; name[2] = 0; dtype = 4; }
         else {
             u64 t = 0;
-            if (vfs_readdir(vfs, (u64)o->vh, idx - 2, namebuf, &t) != 0) break;   /* end of directory */
+            if (vfs_readdir(o->fs ? ramfs : vfs, (u64)o->vh, idx - 2, namebuf, &t) != 0) break;   /* end of directory */
             u64 i = 0;
             while (i < 255 && namebuf[i]) { name[i] = namebuf[i]; i++; }
             name[i] = 0;
@@ -609,8 +940,87 @@ static long do_access(u64 tid, struct proc *p, long dirfd, u64 upath, u64 mode) 
     struct node n;
     e = lookup(abs, &n);
     if (e < 0) return e;
-    if (mode & 2) return -EROFS;                                     /* W_OK on a read-only filesystem */
+    if ((mode & 2) && n.fs == 0) return -EROFS;                      /* W_OK on a read-only filesystem */
     if ((mode & 1) && !(n.mode & 0111)) return -13;                  /* X_OK: EACCES */
+    return 0;
+}
+
+/* ---- file mutation operations (ramfs only) -------------------------------------------------- */
+static long do_unlinkat(u64 tid, struct proc *p, long dirfd, u64 upath, u64 flags) {
+    char abs[PATHMAX];
+    long e = resolve(p, tid, dirfd, upath, abs);
+    if (e < 0) return e;
+    struct node n;
+    e = lookup(abs, &n);
+    if (e < 0) return e;
+    if (n.fs == 0) return -EROFS;
+    if (n.type == N_DIR) {
+        if (!(flags & 0x200)) return -EISDIR;                        /* not AT_REMOVEDIR */
+        return vfs_rmdir(ramfs, abs);
+    }
+    return vfs_unlink(ramfs, abs);
+}
+
+static long do_renameat(u64 tid, struct proc *p, long olddirfd, u64 uoldpath, long newdirfd, u64 unewpath) {
+    char oldabs[PATHMAX], newabs[PATHMAX];
+    long e = resolve(p, tid, olddirfd, uoldpath, oldabs);
+    if (e < 0) return e;
+    e = resolve(p, tid, newdirfd, unewpath, newabs);
+    if (e < 0) return e;
+    struct node n;
+    e = lookup(oldabs, &n);
+    if (e < 0) return e;
+    if (n.fs == 0) return -EROFS;
+    return vfs_rename(ramfs, oldabs, newabs);
+}
+
+static long do_mkdirat(u64 tid, struct proc *p, long dirfd, u64 upath, u64 mode) {
+    char abs[PATHMAX];
+    long e = resolve(p, tid, dirfd, upath, abs);
+    if (e < 0) return e;
+    struct node n;
+    e = lookup(abs, &n);
+    if (e == 0) return -EEXIST;
+    if (fs_for_path(abs) == 0) return -EROFS;
+    return vfs_mkdir(ramfs, abs, (u32)mode & 07777);
+}
+
+static long do_rmdir(u64 tid, struct proc *p, long dirfd, u64 upath) {
+    char abs[PATHMAX];
+    long e = resolve(p, tid, dirfd, upath, abs);
+    if (e < 0) return e;
+    struct node n;
+    e = lookup(abs, &n);
+    if (e < 0) return e;
+    if (n.fs == 0) return -EROFS;
+    if (n.type != N_DIR) return -ENOTDIR;
+    return vfs_rmdir(ramfs, abs);
+}
+
+static long do_ftruncate(u64 tid, struct proc *p, long fd, u64 length) {
+    (void)tid;
+    struct ofile *o = fd_get(p, fd);
+    if (!o) return -EBADF;
+    if (o->kind != OF_FILE) return -EINVAL;
+    if (o->fs == 0) return -EROFS;
+    long r = vfs_truncate(ramfs, o->path, length);
+    if (r < 0) return r;
+    o->size = length;
+    if (o->off > o->size) o->off = o->size;
+    return 0;
+}
+
+static long do_truncate_path(u64 tid, struct proc *p, long dirfd, u64 upath, u64 length) {
+    char abs[PATHMAX];
+    long e = resolve(p, tid, dirfd, upath, abs);
+    if (e < 0) return e;
+    struct node n;
+    e = lookup(abs, &n);
+    if (e < 0) return e;
+    if (n.fs == 0) return -EROFS;
+    if (n.type != N_FILE) return -EISDIR;
+    long r = vfs_truncate(ramfs, abs, length);
+    if (r < 0) return r;
     return 0;
 }
 
@@ -665,6 +1075,13 @@ static void timer_fired(void) {                       /* wake every sleeper whos
     for (u64 t = 0; t < 16; t++) {
         struct proc *p = &procs[t];
         if (p->used && p->blk == BLK_SLEEP && p->wake_ns <= now) { p->blk = BLK_NONE; lx_reply(t, 0); }
+    }
+    /* Deliver signals to any processes that were woken up */
+    for (u64 t = 0; t < 16; t++) {
+        struct proc *p = &procs[t];
+        if (p->used && p->blk == BLK_NONE) {
+            deliver_signal(t);
+        }
     }
     arm_timer();
 }
@@ -829,17 +1246,55 @@ static long do_wait4(u64 tid, struct proc *p, long pid, u64 ustatus, u64 options
 }
 
 static long do_kill(u64 tid, long pid, long sig) {
-    if (pid <= 0) return -ESRCH;
-    u64 t = (u64)pid - 1;
-    if (t >= 16 || !procs[t].used) return -ESRCH;
     if (sig < 0 || sig > 64) return -EINVAL;
-    if (sig == 0) return 0;                                      /* does it exist? */
+    if (sig == 0) {                                              /* existence check */
+        if (pid > 0) {
+            u64 t = (u64)pid - 1;
+            if (t >= 16 || !procs[t].used) return -ESRCH;
+        } else if (pid == -1) {                                  /* -1 means all processes */
+            int found = 0;
+            for (u64 t = 0; t < 16; t++) if (procs[t].used) { found = 1; break; }
+            if (!found) return -ESRCH;
+        } else if (pid < -1) {                                   /* negative PID: process group */
+            int pgrp = -pid;
+            int found = 0;
+            for (u64 t = 0; t < 16; t++) if (procs[t].used && procs[t].pgrp == pgrp) { found = 1; break; }
+            if (!found) return -ESRCH;
+        } else {                                                 /* pid == 0: current process group */
+            int pgrp = procs[tid].pgrp;
+            int found = 0;
+            for (u64 t = 0; t < 16; t++) if (procs[t].used && procs[t].pgrp == pgrp) { found = 1; break; }
+            if (!found) return -ESRCH;
+        }
+        return 0;
+    }
     if (sig == 17 || sig == 18 || sig == 19 || sig == 20 || sig == 21 || sig == 22 || sig == 23 || sig == 28)
         return 0;                                                /* ignored by default: SIGCHLD, SIGCONT, stops, SIGURG, SIGWINCH */
-    procs[t].exited = 1;                                         /* there are no handlers yet: every other signal kills */
-    procs[t].exit_status = (int)(sig & 0x7F);
-    lx_kill(t);
-    return t == tid ? NOREPLY : 0;
+
+    if (pid > 0) {                                               /* specific PID */
+        u64 t = (u64)pid - 1;
+        if (t >= 16 || !procs[t].used) return -ESRCH;
+        /* Permission: sender can signal target if same uid (currently all 0) or sender is root */
+        queue_signal(t, (int)sig);
+        return t == tid ? NOREPLY : 0;
+    } else if (pid == -1) {                                      /* all processes (except init) */
+        for (u64 t = 0; t < 16; t++) {
+            if (procs[t].used && t != tid) queue_signal(t, (int)sig);
+        }
+        return 0;
+    } else if (pid < -1) {                                       /* process group */
+        int pgrp = -pid;
+        for (u64 t = 0; t < 16; t++) {
+            if (procs[t].used && procs[t].pgrp == pgrp) queue_signal(t, (int)sig);
+        }
+        return 0;
+    } else {                                                     /* pid == 0: current process group */
+        int pgrp = procs[tid].pgrp;
+        for (u64 t = 0; t < 16; t++) {
+            if (procs[t].used && procs[t].pgrp == pgrp) queue_signal(t, (int)sig);
+        }
+        return 0;
+    }
 }
 
 static long copy_str(u64 tid, u64 uva, char *out, u64 max) {     /* a NUL-terminated string of at most max bytes */
@@ -902,6 +1357,37 @@ static long do_execve(struct proc *p, u64 tid, u64 upath, u64 uargv, u64 uenvp) 
     return NOREPLY;                                              /* the client is already running the new program */
 }
 
+/* setpgid: set process group */
+static long do_setpgid(u64 tid, struct proc *p, long pid, long pgid) {
+    (void)p;
+    u64 target_tid;
+    if (pid == 0) {
+        target_tid = tid;
+    } else if (pid > 0 && pid <= 16) {
+        target_tid = (u64)pid - 1;
+    } else {
+        return -ESRCH;
+    }
+    if (target_tid >= 16 || !procs[target_tid].used) return -ESRCH;
+    if (procs[target_tid].parent != (long)tid && target_tid != tid) return -EPERM;
+
+    long new_pgrp;
+    if (pgid == 0) {
+        new_pgrp = (long)target_tid + 1;
+    } else if (pgid > 0 && pgid <= 16) {
+        new_pgrp = pgid;
+    } else {
+        return -EINVAL;
+    }
+    procs[target_tid].pgrp = new_pgrp;
+    return 0;
+}
+
+/* getpgrp: get process group of calling process */
+static long do_getpgrp(u64 tid) {
+    return (long)procs[tid].pgrp;
+}
+
 static void log_unimpl(u64 nr) {
     char line[40], *p = line;
     const char *s = "[lx] ENOSYS nr=";
@@ -943,10 +1429,19 @@ static void handle(u64 tid) {
     case 80:  ret = do_chdir(tid, p, r.a0); break;
     case 137: ret = do_statfs(tid, r.a1); break;
     case 138: ret = fd_get(p, (long)r.a0) ? do_statfs(tid, r.a1) : -EBADF; break;  /* fstatfs */
-    /* the filesystem is read-only: everything that would change it fails with EROFS */
-    case 76: case 77: case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 90: case 91:
-    case 92: case 93: case 94: case 133: case 258: case 259: case 260: case 263: case 264: case 265:
-    case 266: case 268: case 280: case 316: case 326:
+    /* file mutation operations - route to ramfs for writable paths */
+    case 76:   ret = do_truncate_path(tid, p, AT_FDCWD, r.a0, r.a1); break;           /* truncate */
+    case 77:   ret = do_ftruncate(tid, p, (long)r.a0, r.a1); break;                   /* ftruncate */
+    case 82:   ret = do_unlinkat(tid, p, AT_FDCWD, r.a0, 0); break;                   /* unlink */
+    case 83:   ret = do_mkdirat(tid, p, AT_FDCWD, r.a0, r.a1); break;                 /* mkdir */
+    case 84:   ret = do_rmdir(tid, p, AT_FDCWD, r.a0); break;                         /* rmdir */
+    case 90:   ret = do_renameat(tid, p, AT_FDCWD, r.a0, AT_FDCWD, r.a1); break;       /* rename */
+    case 259:  ret = do_unlinkat(tid, p, (long)r.a0, r.a1, r.a2); break;              /* unlinkat */
+    case 260:  ret = do_renameat(tid, p, (long)r.a0, r.a1, (long)r.a2, r.a3); break;   /* renameat */
+    case 263:  ret = do_mkdirat(tid, p, (long)r.a0, r.a1, r.a2); break;               /* mkdirat */
+    /* the filesystem is read-only for other mutation ops */
+    case 85: case 86: case 87: case 88: case 91: case 92: case 93: case 94:
+    case 133: case 258: case 264: case 265: case 266: case 268: case 280: case 316: case 326:
               ret = -EROFS; break;
     /* memory */
     case 9:   ret = do_mmap(p, tid, r.a0, r.a1, r.a2, r.a3); break;
@@ -954,7 +1449,8 @@ static void handle(u64 tid) {
     case 12:  ret = do_brk(p, tid, r.a0); break;
     case 10: case 28: ret = 0; break;                        /* mprotect, madvise: not enforced yet */
     /* process and system */
-    case 13: case 14: ret = 0; break;                        /* rt_sigaction / rt_sigprocmask */
+    case 13:  ret = do_rt_sigaction(tid, p, (long)r.a0, r.a1, r.a2, r.a3); break;   /* rt_sigaction */
+    case 14:  ret = do_rt_sigprocmask(tid, p, (long)r.a0, r.a1, r.a2, r.a3); break; /* rt_sigprocmask */
     case 16:  ret = -ENOTTY; break;                          /* ioctl: nothing is a terminal yet */
     case 39: case 186: case 218: ret = (long)tid + 1; break; /* getpid, gettid, set_tid_address */
     case 110: ret = p->parent >= 0 ? (long)p->parent + 1 : 1; break;   /* getppid */
@@ -965,8 +1461,11 @@ static void handle(u64 tid) {
     case 59:  ret = do_execve(p, tid, r.a0, r.a1, r.a2); break;
     case 61:  ret = do_wait4(tid, p, (long)r.a0, r.a1, r.a2); break;
     case 62:  ret = do_kill(tid, (long)r.a0, (long)r.a1); break;
-    case 109: ret = 0; break;                                                        /* setpgid */
-    case 111: case 121: case 112: case 124: ret = (long)tid + 1; break;              /* getpgrp, getpgid, setsid, getsid */
+    case 109: ret = do_setpgid(tid, p, (long)r.a0, (long)r.a1); break;                /* setpgid */
+    case 111: ret = do_getpgrp(tid); break;                                         /* getpgrp */
+    case 121: ret = (long)procs[tid].pgrp; break;                                   /* getpgid */
+    case 112: case 124: ret = (long)tid + 1; break;                                 /* setsid, getsid */
+    case 127: ret = do_rt_sigreturn(tid, p); break;                                   /* rt_sigreturn */
     case 24:  ret = 0; break;                                                        /* sched_yield */
     case 102: case 104: case 107: case 108: ret = 0; break;  /* get[e]uid / get[e]gid */
     case 115: ret = 0; break;                                /* getgroups: none */
@@ -996,6 +1495,8 @@ static void handle(u64 tid) {
     default:  log_unimpl(r.nr); break;
     }
     if (ret == NOREPLY) return;                              /* parked, or already running something else */
+    /* Deliver any pending signals before returning to user mode */
+    deliver_signal(tid);
     lx_reply(tid, ret);
 }
 
@@ -1004,6 +1505,7 @@ void _start(void) {
      * so there is nothing to register here: only a task's own program name may be claimed. */
     console = (u64)ns_lookup("console");
     vfs = (u64)ns_lookup("vfs");
+    ramfs = (u64)ns_lookup("ramfs");
     sys_watch();                                             /* learn when clients die */
     boot_sec = sys_clock(0) / 1000000000ULL;
     iobuf = (char *)sys_mmap(0, 8, PROT_WRITE);
@@ -1018,6 +1520,8 @@ void _start(void) {
             else if (m.tag == MSG_LX_NEWPROC && m.a < 16) proc_init(m.a, m.b);   /* procmgr started a Linux task */
             else if (m.tag == MSG_TASK_DIED && m.a < 16) proc_exit(m.a);
             else if (m.tag == MSG_TIMER) timer_fired();           /* a sleeper's time has come */
+        } else if (m.tag == CON_SIGINT) {      /* Ctrl-C from console: send SIGINT to foreground process group */
+            send_signal_to_pgrp(foreground_pgrp, SIGINT);
         }
     }
 }

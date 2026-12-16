@@ -12,11 +12,11 @@ This document describes the source tree and the state recorded in the project sc
 | Time | RTC-derived wall clock, monotonic time, timer wakeups and Linux time syscalls are documented. |
 | Memory | Anonymous mappings and page grants are present in the documented interface; file-backed mappings are not. |
 | Initrd | ustar archive passed to the kernel and exposed through the VFS. |
-| VFS | Userspace, read-only filesystem server. |
+| VFS | Userspace filesystem server with in-memory writable ramfs (create, write, truncate, unlink, rename, mkdir, rmdir, readdir). |
 | Process manager | Native ELF64 loading and task creation from VFS files. |
 | Linux personality | Separate Linux syscall server for a constrained subset of x86-64 Linux calls. |
 | Processes | `fork`, `vfork`, non-threaded `clone`, `execve`, `wait4`, pipes and related process calls are documented. |
-| Console | Serial output and cooked line input/editing; no graphical console. |
+| Console | Serial output and cooked line input/editing; program output is filtered so control characters cannot drive the terminal; Ctrl-C sends `SIGINT`; no graphical console. |
 | Shell | Interactive serial prompt; Toybox shell is used for command syntax when Toybox is built and included. |
 
 ## Linux program constraints
@@ -27,11 +27,11 @@ Toybox is built as a static musl-linked program and placed in the initrd at `/li
 
 ## Known missing or incomplete areas
 
-- Writable filesystem and persistent storage.
-- Real Linux signal handlers, masks, signal frames and terminal-generated `SIGINT`.
+- Persistent storage (block devices, ext4, FAT32, squashfs).
+- `SIGPIPE` generation on broken pipe, `alarm`/`setitimer`, job control (stop signals, `tcsetpgrp`).
 - Shared-address-space threads, `CLONE_THREAD` and futexes.
 - File-backed `mmap` and real `mprotect`.
-- More complete TTY semantics, terminal ioctls and job control.
+- More complete TTY semantics, terminal ioctls and proper foreground process group tracking.
 - Sockets, readiness APIs and networking.
 - Keyboard and pointer device support beyond the current serial input path.
 - Framebuffer/graphics, window server and desktop environment.
@@ -39,6 +39,8 @@ Toybox is built as a static musl-linked program and placed in the initrd at `/li
 - Wine and Proton application support.
 
 The project security review lists additional weaknesses; see `SECURITY.md`.
+
+What was actually run against this checkout, with the tool versions, is recorded in `docs/VERIFICATION.md`.
 
 ## Evidence categories
 

@@ -4,7 +4,7 @@ KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
 
-USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv elf-test
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
 
 all: $(OUT)/kernel.elf $(OUT)/initrd.tar
@@ -64,6 +64,7 @@ $(OUT)/initrd.tar: $(USER_ELFS) $(LINUX_ELFS) $(LINUX_BIN) $(ROOTFS_FILES) $(OUT
 	rm -rf $(OUT)/stage && mkdir -p $(OUT)/stage
 	mkdir -p $(OUT)/stage/bin $(OUT)/stage/linux && cp $(USER_ELFS) $(OUT)/stage/bin/ && cp $(LINUX_ELFS) $(LINUX_BIN) $(OUT)/stage/linux/
 	$(OUT)/mkbadelf $(OUT)/stage/bin                     # the malformed images the ELF test loads
+	cp $(OUT)/bin/client-a "$(OUT)/stage/bin/$$(printf 'esc\033[31m')"   # a file whose name carries an escape byte
 	cp -r rootfs/. $(OUT)/stage/
 	cd $(OUT)/stage && tar --format=ustar -cf ../initrd.tar $$(find . -type f | sed 's|^\./||' | sort)
 
@@ -141,5 +142,32 @@ check-elf: all
 	  echo "FAIL: the ELF loader test did not pass:"; grep '\[elf\]' $(OUT)/elf-check.log || true; exit 1; }
 	@grep -q '\[elf\] FAIL' $(OUT)/elf-check.log && { echo "FAIL: an ELF loader check failed"; exit 1; } || true
 	@echo "PASS: $$(grep -c '\[elf\] ok' $(OUT)/elf-check.log) ELF loader checks passed"
+
+# ---- S14 regression: boot the demo session and check that no control character reaches
+# the serial port, and that the console and the kernel print the filtered forms --------
+check-esc: all
+	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/esc-check.log 2>&1 || true
+	@grep -q '\[esc\] all passed' $(OUT)/esc-check.log || { \
+	  echo "FAIL: the output filter test did not pass:"; grep '\[esc\]' $(OUT)/esc-check.log || true; exit 1; }
+	@grep -q '\[esc\] FAIL' $(OUT)/esc-check.log && { echo "FAIL: an output filter check failed"; exit 1; } || true
+	@grep -qF 'A?[31mB' $(OUT)/esc-check.log || { echo "FAIL: the inline escape sequence was not filtered"; exit 1; }
+	@grep -qF 'P?]0;t?Q?R' $(OUT)/esc-check.log || { echo "FAIL: the escape sequence in the shared page was not filtered"; exit 1; }
+	@grep -qF 'started esc?[31m id' $(OUT)/esc-check.log || { echo "FAIL: the task name was not filtered"; exit 1; }
+	@grep -qF "$$(printf '\303\251')" $(OUT)/esc-check.log || { echo "FAIL: the UTF-8 text did not survive the filter"; exit 1; }
+	@n=$$(LC_ALL=C tr -d '\11\12\15\40-\176\200-\377' < $(OUT)/esc-check.log | wc -c); \
+	  [ "$$n" = 0 ] || { echo "FAIL: $$n control characters reached the serial port"; exit 1; }
+	@echo "PASS: $$(grep -c '\[esc\] ok' $(OUT)/esc-check.log) output filter checks passed"
+
+# ---- S16 regression: boot the demo session and check the filesystem test's verdict ----
+check-fs: all
+	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -serial stdio -display none \
+	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/fs-check.log 2>&1 || true
+	@grep -q '\[fs\] all tests completed' $(OUT)/fs-check.log || { \
+	  echo "FAIL: the filesystem test did not pass:"; grep '\[fs\]' $(OUT)/fs-check.log || true; exit 1; }
+	@grep -q '\[fs\] .* FAIL' $(OUT)/fs-check.log && { echo "FAIL: a filesystem check failed"; exit 1; } || true
+	@echo "PASS: filesystem tests completed (frames leaked: $$(grep 'frames leaked' $(OUT)/fs-check.log | sed 's/.*leaked: //'))"
 
 .PRECIOUS: $(OUT)/bin/%.o

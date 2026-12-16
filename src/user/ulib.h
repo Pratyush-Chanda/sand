@@ -107,6 +107,11 @@ static inline long lx_getregs(u64 tid, struct lx_regs *r) {
     __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_LX_GETREGS), "D"(tid), "S"(r) : "memory");
     return ret;
 }
+static inline long lx_setregs(u64 tid, const struct lx_regs *r) {
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_LX_SETREGS), "D"(tid), "S"(r) : "memory");
+    return ret;
+}
 static inline long lx_copy(u64 tid, u64 client_va, u64 server_va, u64 len, int to_client) {
     register u64 r10 __asm__("r10") = len;
     register u64 r8 __asm__("r8") = (u64)to_client;

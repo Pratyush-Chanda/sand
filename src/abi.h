@@ -31,23 +31,24 @@ enum {
     /* SPAWN_LINUX only (the Linux personality server) - all take the client task id in rdi:  */
     SYS_LX_GETREGS = 13,     /* rsi=buf (struct lx_regs, 80 bytes)                -> 0 / -1   */
     SYS_LX_COPY    = 14,     /* rsi=client_va rdx=server_va r10=len r8=dir(0 from client, 1 to) -> bytes / -1 */
-    SYS_LX_REPLY   = 15,     /* rsi=return value: resumes the client              -> 0 / -1   */
-    SYS_LX_MAP     = 16,     /* rsi=client_va rdx=server_va r10=pages r8=prot     -> 0 / -1   */
-    SYS_LX_UNMAP   = 17,     /* rsi=client_va rdx=pages                           -> 0 / -1   */
-    SYS_LX_SETFS   = 18,     /* rsi=fs base (thread pointer)                      -> 0 / -1   */
-    SYS_LX_KILL    = 19,     /*                                                   -> 0 / -1   */
+    SYS_LX_SETREGS = 15,     /* rsi=buf (struct lx_regs, 80 bytes)                -> 0 / -1   */
+    SYS_LX_REPLY   = 16,     /* rsi=return value: resumes the client              -> 0 / -1   */
+    SYS_LX_MAP     = 17,     /* rsi=client_va rdx=server_va r10=pages r8=prot     -> 0 / -1   */
+    SYS_LX_UNMAP   = 18,     /* rsi=client_va rdx=pages                           -> 0 / -1   */
+    SYS_LX_SETFS   = 19,     /* rsi=fs base (thread pointer)                      -> 0 / -1   */
+    SYS_LX_KILL    = 20,     /*                                                   -> 0 / -1   */
     /* SPAWN_IO only: hardware interrupts as messages (MSG_IRQ from KERNEL_FROM, a = irq) */
-    SYS_IRQ_REGISTER = 20,   /* rdi=irq (only 4, the serial port, for now)        -> 0 / -1   */
-    SYS_IRQ_ACK      = 21,   /* rdi=irq: unmask it again after draining the device -> 0 / -1  */
+    SYS_IRQ_REGISTER = 21,   /* rdi=irq (only 4, the serial port, for now)        -> 0 / -1   */
+    SYS_IRQ_ACK      = 22,   /* rdi=irq: unmask it again after draining the device -> 0 / -1  */
     /* Linux server: process creation */
-    SYS_LX_FORK      = 22,   /* rdi=client rsi=child stack (0 = same)      -> child task id / -1 */
-    SYS_LX_EXEC      = 23,   /* rdi=client rsi=new task (from procmgr) rdx=entry r10=rsp -> 0 / -1;
+    SYS_LX_FORK      = 23,   /* rdi=client rsi=child stack (0 = same)      -> child task id / -1 */
+    SYS_LX_EXEC      = 24,   /* rdi=client rsi=new task (from procmgr) rdx=entry r10=rsp -> 0 / -1;
                                 swaps the new task's address space into the client and resumes it */
     /* process manager: hand an unstarted task over to the Linux server (for exec) */
-    SYS_TASK_GIVE    = 24,   /* rdi=tid rsi=new owner (needs SPAWN_LINUX)  -> 0 / -1 */
+    SYS_TASK_GIVE    = 25,   /* rdi=tid rsi=new owner (needs SPAWN_LINUX)  -> 0 / -1 */
     /* time (any task) */
-    SYS_CLOCK        = 25,   /* rdi=0 realtime (UTC) / 1 monotonic            -> nanoseconds since 1970 / boot */
-    SYS_TIMER_SET    = 26,   /* rdi=deadline in monotonic ns (0 = cancel): one timer per task; when it is due the
+    SYS_CLOCK        = 26,   /* rdi=0 realtime (UTC) / 1 monotonic            -> nanoseconds since 1970 / boot */
+    SYS_TIMER_SET    = 27,   /* rdi=deadline in monotonic ns (0 = cancel): one timer per task; when it is due the
                                 task gets MSG_TIMER at its next receive-from-anyone  -> 0 */
 };
 enum { SPAWN_IO = 1,                   /* grant IOPL=3 (only privileged tasks may ask)   */
@@ -71,7 +72,8 @@ enum { MSG_TASK_DIED = 0x7F00,         /* from=KERNEL_FROM, a = id of the task t
 /* console protocol, input side (output is MSG_PRINT / MSG_PRINT_PAGE) */
 enum { CON_LINEWAIT = 0x500,  /* wait until a line was typed                  -> length, -1 = EOF  */
        CON_LINEGET,           /* grant=RW page: take the line (with its '\n') -> length               */
-       CON_HALT };            /* power the machine off                                              */
+       CON_HALT,              /* power the machine off                                              */
+       CON_SIGINT = 0x510 };  /* send SIGINT to foreground process group */
 
 /* a Linux client's registers at the moment of its `syscall` instruction */
 struct lx_regs { u64 nr, a0, a1, a2, a3, a4, a5, rip, rsp, rflags; };
@@ -100,13 +102,78 @@ enum { VFS_OPEN = 0x100,     /* a=path_len, grant=path page          -> handle, 
        VFS_READ,             /* a=handle|len<<16, b=offset, grant=RW buffer -> bytes read    */
        VFS_STAT,             /* a=path_len, grant=path page          -> size, b=type | mode<<8 | mtime<<24 */
        VFS_CLOSE,            /* a=handle                             -> 0                   */
-       VFS_READDIR };        /* a=handle, b=index, grant=RW page     -> 0, b=type; name written to page */
+       VFS_READDIR,          /* a=handle, b=index, grant=RW page     -> 0, b=type; name written to page */
+       /* writable filesystem extensions (ramfs) */
+       VFS_CREATE,           /* a=path_len|mode<<16, grant=path page -> handle, b=0         */
+       VFS_WRITE,            /* a=handle|len<<16, b=offset, grant=RW buffer -> bytes written */
+       VFS_TRUNCATE,         /* a=path_len, b=length, grant=path page -> 0                   */
+       VFS_UNLINK,           /* a=path_len, grant=path page          -> 0                   */
+       VFS_RENAME,           /* a=old_path_len|new_path_len<<16, grant=page with old\0new -> 0 */
+       VFS_MKDIR,            /* a=path_len|mode<<16, grant=path page -> 0                   */
+       VFS_RMDIR };          /* a=path_len, grant=path page          -> 0                   */
 enum { VFS_FILE = 1, VFS_DIR = 2 };
-enum { VFS_ENOENT = -2, VFS_EBADF = -9, VFS_EINVAL = -22, VFS_ENOMEM = -12 };
+enum { VFS_ENOENT = -2, VFS_EBADF = -9, VFS_EINVAL = -22, VFS_ENOMEM = -12,
+       VFS_EEXIST = -17, VFS_ENOTEMPTY = -39, VFS_EISDIR = -21, VFS_ENOTDIR = -20,
+       VFS_EROFS = -30, VFS_EPERM = -1, VFS_ENAMETOOLONG = -36 };
 
 /* user address space layout */
 #define UVIRT_CODE_BASE 0x40000000ULL  /* ELF images load in [1 GiB, 1.25 GiB)   */
 #define UVIRT_MMAP_BASE 0x50000000ULL  /* mmap + received grants: [1.25 GiB, 2 GiB - 16 MiB) */
 #define UVIRT_MMAP_END  0x7F000000ULL
 #define UVIRT_STACK_TOP 0x80000000ULL
+
+/* Linux signal constants (x86-64) */
+#define SIG_DFL  0
+#define SIG_IGN  1
+
+#define SIGHUP    1
+#define SIGINT    2
+#define SIGQUIT   3
+#define SIGILL    4
+#define SIGTRAP   5
+#define SIGABRT   6
+#define SIGBUS    7
+#define SIGFPE    8
+#define SIGKILL   9
+#define SIGUSR1  10
+#define SIGSEGV  11
+#define SIGUSR2  12
+#define SIGPIPE  13
+#define SIGALRM  14
+#define SIGTERM  15
+#define SIGSTKFLT 16
+#define SIGCHLD  17
+#define SIGCONT  18
+#define SIGSTOP  19
+#define SIGTSTP  20
+#define SIGTTIN  21
+#define SIGTTOU  22
+#define SIGURG   23
+#define SIGXCPU  24
+#define SIGXFSZ  25
+#define SIGVTALRM 26
+#define SIGPROF  27
+#define SIGWINCH 28
+#define SIGIO    29
+#define SIGPWR   30
+#define SIGSYS   31
+#define SIGRTMIN 32
+#define SIGRTMAX 64
+
+#define SA_NOCLDSTOP  0x00000001
+#define SA_NOCLDWAIT  0x00000002
+#define SA_SIGINFO    0x00000004
+#define SA_ONSTACK    0x00000800
+#define SA_RESTART    0x00001000
+#define SA_NODEFER    0x00004000
+#define SA_RESETHAND  0x00008000
+#define SA_NOMASK     SA_NODEFER
+#define SA_ONESHOT    SA_RESETHAND
+
+#define SIG_BLOCK     0
+#define SIG_UNBLOCK   1
+#define SIG_SETMASK   2
+
+#define NSIG 64
+
 #endif

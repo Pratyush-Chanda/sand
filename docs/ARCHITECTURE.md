@@ -24,7 +24,7 @@ The security notes refer to a 32 MiB frame pool and 16 task slots in the reviewe
 | Task / program | Current responsibility documented by the project |
 |---|---|
 | `init` | Starts the core services and then provides the name service. It binds the core service names (`console`, `vfs`, `procmgr`, `linux`) to the servers it starts; other programs register their own program name. Core service registration and authority are security-sensitive. |
-| `console` | Serial output, cooked line input/editing and console interrupt handling. It is not a complete terminal or graphical input stack. |
+| `console` | Serial output, cooked line input/editing and console interrupt handling. Program output is filtered before it reaches the serial port: control characters are printed as `?`, so a program cannot drive the operator's terminal with escape sequences. It is not a complete terminal or graphical input stack. |
 | `vfs` | Read-only file service backed by files in the initrd tar archive. |
 | `procmgr` | Reads program files through the VFS, validates ELF images and creates tasks/address spaces. |
 | `linuxsrv` | Implements the Linux x86-64 syscall personality for supported programs. |

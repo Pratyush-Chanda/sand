@@ -27,6 +27,12 @@ static void kputc(char c) {
     outb(0x3F8, (u8)c);
 }
 static void kputs(const char *s) { while (*s) kputc(*s++); }
+/* print a name that came from user space: a task name or a path is data, not text, so
+ * anything that is not printable ASCII is shown as '?' instead of reaching the log as it is */
+static void kputs_name(const char *s, int max) {
+    for (int i = 0; i < max && s[i]; i++)
+        kputc((s[i] >= 0x20 && s[i] < 0x7F) ? s[i] : '?');
+}
 static void khex(u64 v) {
     kputs("0x");
     for (int i = 60; i >= 0; i -= 4) kputc("0123456789abcdef"[(v >> i) & 15]);
@@ -67,6 +73,7 @@ extern u32 mb_info_ptr;                             /* saved multiboot info poin
 /* ---- GDT / TSS -------------------------------------------------------- */
 struct tss {
     u32 r0; u64 rsp0, rsp1, rsp2; u64 r1; u64 ist[7]; u64 r2; u16 r3, iomap;
+    u8 iobitmap[1024];    /* I/O permission bitmap: 8192 bits = 65536 ports; 0 = allow, 1 = deny */
 } __attribute__((packed));
 static struct tss tss;
 static u64 gdt[7] = {
@@ -79,9 +86,22 @@ static u64 gdt[7] = {
 #define UDATA 0x1B
 #define UCODE 0x23
 
+/* Initialise the I/O permission bitmap: deny all ports by default, then
+ * allow only COM1 (0x3F8-0x3FF) for the console server. */
+static void iobitmap_init(void) {
+    for (int i = 0; i < 1024; i++) tss.iobitmap[i] = 0xFF;          /* deny all 65536 ports */
+    /* COM1: 0x3F8-0x3FF (8 ports). Each byte covers 8 ports. Byte index = port / 8. */
+    for (int port = 0x3F8; port <= 0x3FF; port++) {
+        int byte = port / 8;
+        int bit = port % 8;
+        tss.iobitmap[byte] &= ~(1 << bit);                           /* allow this port */
+    }
+}
+
 static void gdt_init(void) {
     tss.rsp0 = (u64)stack_top;
-    tss.iomap = sizeof tss;
+    tss.iomap = (u16)((u64)&tss.iobitmap - (u64)&tss);             /* point to our bitmap */
+    iobitmap_init();                                                /* set up COM1-only access */
     u64 base = (u64)&tss, limit = sizeof tss - 1;
     gdt[5] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
              (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
@@ -500,14 +520,16 @@ static void task_launch(struct task *t, int id, u64 entry, u64 rsp, u64 a0, u64 
     t->r.ss = UDATA;
     t->r.rsp = rsp;
     t->caps = flags & CAP_MASK;
-    t->r.rflags = 0x202 | ((flags & SPAWN_IO) ? 0x3000 : 0);   /* IF=1 (preemptible); IOPL=3 for drivers */
+    /* IOPL=0: I/O permission bitmap in TSS controls port access.
+     * SPAWN_IO now means "this task may use the ports allowed by the bitmap" (currently COM1 only). */
+    t->r.rflags = 0x202;                               /* IF=1 (preemptible); IOPL=0 */
     *(u16 *)(t->fpu + 0) = 0x037F;                   /* default x87 control word */
     *(u32 *)(t->fpu + 24) = 0x1F80;                  /* default MXCSR: all SSE exceptions masked */
     t->r.rdi = a0;                                   /* first two arguments of _start() */
     t->r.rsi = a1;
     t->priv = priv;
     t->state = T_READY;
-    kputs("[kernel] started "); kputs(t->name);
+    kputs("[kernel] started "); kputs_name(t->name, 32);
     kputs(" id "); kputc((char)('0' + id / 10 % 10)); kputc((char)('0' + id % 10));
     kputs(" cr3 "); khex(t->cr3); kputs("\n");
 }
@@ -525,7 +547,7 @@ static long spawn_elf(const char *name, u64 flags, u64 a0, u64 a1, int child_pri
     path[n] = 0;
     u64 size;
     const u8 *file = initrd_find(path, &size);
-    if (!file) { kputs("[kernel] spawn: no such file: "); kputs(path); kputs("\n"); return -1; }
+    if (!file) { kputs("[kernel] spawn: no such file: "); kputs_name(path, 40); kputs("\n"); return -1; }
 
     int id = free_slot();
     if (id < 0) { kputs("[kernel] spawn: task table full\n"); return -1; }
@@ -537,7 +559,7 @@ static long spawn_elf(const char *name, u64 flags, u64 a0, u64 a1, int child_pri
 
     u64 entry;
     if (aspace_create(t) < 0 || load_elf(t, file, size, &entry) < 0) {
-        kputs("[kernel] spawn: bad ELF or out of memory: "); kputs(name); kputs("\n");
+        kputs("[kernel] spawn: bad ELF or out of memory: "); kputs_name(name, 32); kputs("\n");
         return -1;
     }
     for (int i = 0; i < USTACK_PAGES; i++) {         /* private, writable stack */
@@ -828,7 +850,7 @@ static int copy_user_str(struct task *t, u64 uva, char *out, int max) {
 static void sys_spawn(struct task *me, struct regs *f) {   /* bootstrap path: only init */
     char name[32];
     me->r.rax = (u64)-1;
-    if (!me->priv) { kputs("[kernel] spawn: denied for "); kputs(me->name); kputs("\n"); return; }
+    if (!me->priv) { kputs("[kernel] spawn: denied for "); kputs_name(me->name, 32); kputs("\n"); return; }
     if (copy_user_str(me, f->rdi, name, 32) < 0) return;
     me->r.rax = (u64)spawn_elf(name, f->rsi, f->rdx, f->r10, 0);
 }
@@ -937,6 +959,33 @@ static void sys_lx_getregs(struct task *me, struct regs *f) {
     const u64 v[10] = { c->r.rax, c->r.rdi, c->r.rsi, c->r.rdx, c->r.r10, c->r.r8, c->r.r9,
                         c->r.rip, c->r.rsp, c->r.rflags };
     for (int i = 0; i < 10; i++) if (put_user64(me, f->rsi + (u64)i * 8, v[i]) < 0) return;
+    me->r.rax = 0;
+}
+
+static int get_user64(struct task *t, u64 va, u64 *out) {
+    u64 pa = user_translate(t, va);
+    u64 *pte = pa ? pte_for(t, va, 0) : 0;
+    if (!pte || (va & 7)) return -1;
+    *out = *(u64 *)pa;
+    return 0;
+}
+
+static void sys_lx_setregs(struct task *me, struct regs *f) {
+    me->r.rax = (u64)-1;
+    struct task *c = lx_client(me, f->rdi);
+    if (!c) return;
+    u64 v[10];
+    for (int i = 0; i < 10; i++) if (get_user64(me, f->rsi + (u64)i * 8, &v[i]) < 0) return;
+    c->r.rax = v[0];
+    c->r.rdi = v[1];
+    c->r.rsi = v[2];
+    c->r.rdx = v[3];
+    c->r.r10 = v[4];
+    c->r.r8 = v[5];
+    c->r.r9 = v[6];
+    c->r.rip = v[7];
+    c->r.rsp = v[8];
+    c->r.rflags = v[9];
     me->r.rax = 0;
 }
 
@@ -1141,7 +1190,7 @@ static void sys_task_give(struct task *me, struct regs *f) {
 static void lx_forward(struct task *me) {
     struct task *srv = &tasks[me->lx_server - 1];
     if (srv->state != T_READY && srv->state != T_SEND && srv->state != T_RECV) {
-        kputs("[kernel] Linux server gone, killing "); kputs(me->name); kputs("\n");
+        kputs("[kernel] Linux server gone, killing "); kputs_name(me->name, 32); kputs("\n");
         task_die(cur);
         schedule();
         return;
@@ -1183,7 +1232,7 @@ static struct regs *trap_dispatch(struct regs *f) {
         if (me->lx_server) {
             lx_forward(me);
         } else {
-            kputs("[kernel] task '"); kputs(me->name); kputs("' used syscall: not a Linux task\n");
+            kputs("[kernel] task '"); kputs_name(me->name, 32); kputs("' used syscall: not a Linux task\n");
             task_die(cur);
             schedule();
         }
@@ -1194,7 +1243,7 @@ static struct regs *trap_dispatch(struct regs *f) {
     }
 
     if (f->vec == 0x80 && tasks[cur].lx_server) {    /* Linux tasks only get `syscall` */
-        kputs("[kernel] Linux task '"); kputs(tasks[cur].name); kputs("' used int 0x80\n");
+        kputs("[kernel] Linux task '"); kputs_name(tasks[cur].name, 32); kputs("' used int 0x80\n");
         task_die(cur);
         schedule();
         write_cr3(tasks[cur].cr3);
@@ -1219,6 +1268,7 @@ static struct regs *trap_dispatch(struct regs *f) {
         case SYS_TASK_DESTROY: sys_task_destroy(me, f); break;
         case SYS_WATCH:        me->watching = 1; me->r.rax = 0; break;
         case SYS_LX_GETREGS:   sys_lx_getregs(me, f); break;
+        case SYS_LX_SETREGS:   sys_lx_setregs(me, f); break;
         case SYS_LX_COPY:      sys_lx_copy(me, f); break;
         case SYS_LX_REPLY:     sys_lx_reply(me, f); break;
         case SYS_LX_MAP:       sys_lx_map(me, f); break;
@@ -1242,7 +1292,7 @@ static struct regs *trap_dispatch(struct regs *f) {
     }
 
     if ((f->cs & 3) == 3) {                          /* fault in user mode: kill the task */
-        kputs("[kernel] task '"); kputs(tasks[cur].name);
+        kputs("[kernel] task '"); kputs_name(tasks[cur].name, 32);
         kputs("' killed: vector "); khex(f->vec);
         kputs(" err "); khex(f->err);
         if (f->vec == 14) { kputs(" cr2 "); khex(read_cr2()); }

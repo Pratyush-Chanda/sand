@@ -50,6 +50,7 @@ The project has been tested in QEMU according to its README, syscall notes and t
 | [`LICENSE_STATUS.md`](LICENSE_STATUS.md) | Licensing state of the project. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Current kernel/userspace design and intended multi-personality model. |
 | [`docs/STATUS.md`](docs/STATUS.md) | Implemented features, limitations and evidence boundaries. |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Dated records of the builds, boots and tests that were actually run. |
 | [`docs/BUILD_NOTES.md`](docs/BUILD_NOTES.md) | Required tools, build targets and dependency notes. |
 | [`docs/linux-syscalls.md`](docs/linux-syscalls.md) | Detailed Linux syscall coverage and documented test results. |
 | [`docs/COMPATIBILITY_DIRECTION.md`](docs/COMPATIBILITY_DIRECTION.md) | Linux, Darwin and Windows compatibility goals. |
@@ -86,6 +87,7 @@ Build and run from `src/`:
     make run-efi    # UEFI boot (needs GRUB EFI tools, mtools and OVMF)
     make check-ns   # boot the demo and check the name service test's verdict
     make check-elf  # boot the demo and check the ELF loader test's verdict
+    make check-esc  # boot the demo and check that no control character reaches the serial port
 
 ## License
 

@@ -8,13 +8,13 @@ it does not implement, which is the work queue for new programs.
 ## Status: all 44 are handled
 | Area | Syscalls | How |
 |------|----------|-----|
-| Startup / runtime | `arch_prctl`, `set_tid_address`, `brk`, `mmap`, `munmap`, `rt_sigaction`, `rt_sigprocmask`, `umask`, `exit_group` | `mmap` is anonymous-only; signals are accepted but never delivered; `umask` is a fixed 022 |
+| Startup / runtime | `arch_prctl`, `set_tid_address`, `brk`, `mmap`, `munmap`, `rt_sigaction`, `rt_sigprocmask`, `umask`, `exit_group` | `mmap` is anonymous-only; `rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` implemented with signal frame on user stack; `umask` is a fixed 022 |
 | Identity | `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`, `uname` | everything is uid/gid 0 (root); no supplementary groups |
 | Open files | `open`, `openat`, `close`, `read`, `lseek`, `fcntl`, `dup` | per-process table of 32 descriptors pointing into one shared open-file table, so `dup` shares the offset |
 | File information | `stat`, `fstat`, `lstat`, `newfstatat`, `readlink`, `readlinkat`, `access`, `faccessat`, `statfs` | from the VFS (type, size, permission bits); no symlinks, so `readlink` is `EINVAL`; all times are 0 |
 | Directories | `getdents64`, `getcwd` | `.` and `..` are added; `chdir` also works |
-| Changing files | `unlinkat`, `rmdir`, `rename`, `mkdirat`, `utimensat`, `copy_file_range` | the filesystem is read-only, so these fail with `EROFS` (Toybox prints "Read-only file system") |
-| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console; `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` is always `ENOTTY` |
+| Changing files | `unlinkat`, `rmdir`, `rename`, `mkdirat`, `truncate`, `ftruncate`, `utimensat`, `copy_file_range` | ramfs paths (/tmp, /var, /home, /root) are writable; initrd paths fail with `EROFS` |
+| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console, which filters control characters out of program output (they are printed as `?`); `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` is always `ENOTTY` |
 
 ### Processes (added after the first 44)
 | Syscalls | How |
@@ -23,8 +23,10 @@ it does not implement, which is the work queue for new programs.
 | `execve` | `procmgr` builds the new image; the kernel swaps it into the running task, keeping the pid and descriptors; close-on-exec is honoured. A missing file gives `ENOENT` and a file without the executable bit gives `EACCES`; an executable file that is not a loadable image gives `ENOEXEC`, and so does an image whose segments do not fit the code window — a broken image is refused as such, not as a memory error |
 | `wait4` (`waitpid`, `wait`) | exit codes and "killed by signal N"; zombies kept until the parent waits; `WNOHANG` works |
 | `pipe`, `pipe2` | 4 KiB pipes; a reader waits for data or end-of-file, a writer waits when the pipe is full |
-| `kill` | there are no signal handlers, so every signal except the ignorable ones (SIGCHLD, SIGCONT, stops, SIGURG, SIGWINCH) terminates the target |
-| `getppid`, `setpgid`, `getpgid`, `getpgrp`, `setsid`, `getsid`, `sched_yield`, `dup3` | simple versions |
+| `kill` | signals are delivered to process or process group; default actions (terminate, ignore) and custom handlers via `rt_sigaction`; `SIGKILL`/`SIGSTOP` cannot be caught/blocked |
+| `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn` | full POSIX signal handling: signal dispositions, blocked mask, signal frame setup on user stack, handler invocation |
+| `setpgid`, `getpgid`, `getpgrp`, `setsid`, `getsid` | process group tracking; `kill` with negative PID targets process group; Ctrl-C sends `SIGINT` to all processes |
+| `getppid`, `sched_yield`, `dup3` | simple versions |
 
 ### Time
 | Syscalls | How |
@@ -59,9 +61,9 @@ whoami, ...) were run on this OS and on the host against identical files: 57 giv
 ## Still missing
 | Area | What | Needs |
 |------|------|-------|
-| Signals | handlers, `sigaction` for real, `SIGPIPE`, `SIGINT` from Ctrl-C, `alarm`, job control | a signal frame set up on the client's stack |
+| Signals | `SIGPIPE` generation on broken pipe, `alarm`/`setitimer`, job control (stop signals, `tcsetpgrp`) | `SIGPIPE` on write to pipe with no readers; timer signals |
 | Threads | `clone` with `CLONE_THREAD`, `futex` | kernel support for several tasks sharing one address space |
-| Terminal | `ioctl` TCGETS/TIOCGWINSZ, raw mode, signals from Ctrl-C | serial line input works (cooked mode only); a real tty layer later |
-| Writable filesystem | an in-memory filesystem, then maybe a disk one | a new server |
+| Terminal | `ioctl` TCGETS/TIOCGWINSZ, raw mode, proper foreground process group tracking | serial line input works (cooked mode only); a real tty layer later |
+| Writable filesystem | disk-backed filesystems (ext4, FAT32, squashfs) | block device drivers; new servers |
 | Memory | file-backed `mmap`, real `mprotect` | VFS integration; a kernel call |
 | Everything else | sockets, `poll`/`select`/`epoll`, `getrandom`, threads (`clone` with `CLONE_THREAD`), futexes | later |

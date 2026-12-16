@@ -1,0 +1,204 @@
+/* fs-test - exercises the ramfs: create, write, read, truncate, unlink, rename, mkdir, rmdir. */
+#include "vfsc.h"
+
+static u64 console;
+static char *page;
+static u64 pos;
+
+static void begin(void) { page = (char *)sys_mmap(0, 1, PROT_WRITE); pos = 0; }
+static void add(const char *s) { while (*s && pos < 4095) page[pos++] = *s++; }
+static void add_num(long v) {
+    char tmp[24], *p = tmp;
+    if (v < 0) { add("-"); v = -v; }
+    p = put_u64(p, (u64)v);
+    *p = 0;
+    add(tmp);
+}
+static void flush(void) {
+    sys_send_pages(console, MSG_PRINT_PAGE, pos, 0, (u64)page, 1, 0);
+    sys_munmap((u64)page, 1);
+}
+static void check_ok(const char *what, long r) {
+    begin();
+    add("[fs] "); add(what); add(" = "); add_num(r);
+    if (r < 0) { add("  FAIL"); }
+    else { add("  ok"); }
+    add("\n");
+    flush();
+}
+static void check_eq(const char *what, long r, long expected) {
+    begin();
+    add("[fs] "); add(what); add(" = "); add_num(r);
+    if (r != expected) { add("  EXPECTED "); add_num(expected); add("  FAIL"); }
+    else { add("  ok"); }
+    add("\n");
+    flush();
+}
+
+static void test_basic(u64 ramfs) {
+    u64 size;
+    long h = vfs_open(ramfs, "/nonexist", &size);
+    check_eq("open missing", h, VFS_ENOENT);
+
+    long c = vfs_create(ramfs, "/testfile", 0644);
+    check_ok("create file", c);
+    if (c < 0) return;
+    h = c;
+    const char *data = "hello world\n";
+    u64 len = 12;
+    char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    mem_copy(wbuf, data, len);
+    long w = vfs_write(ramfs, h, 0, wbuf, len);
+    sys_munmap((u64)wbuf, 1);
+    check_eq("write", w, (long)len);
+    vfs_close(ramfs, h);
+
+    h = vfs_open(ramfs, "/testfile", &size);
+    check_ok("open file", h);
+    if (h < 0) return;
+    char *buf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    long n = vfs_read(ramfs, h, 0, buf, 64);
+    check_eq("read", n, (long)len);
+    if (n == 12) {
+        begin(); add("[fs] content: "); add(buf); add(" ok\n"); flush();
+    }
+    sys_munmap((u64)buf, 1);
+    vfs_close(ramfs, h);
+
+    /* test truncate */
+    long t = vfs_truncate(ramfs, "/testfile", 5);
+    check_eq("truncate to 5", t, 0);
+    h = vfs_open(ramfs, "/testfile", &size);
+    check_ok("open after truncate", h);
+    if (h >= 0) {
+        buf = (char *)sys_mmap(0, 1, PROT_WRITE);
+        n = vfs_read(ramfs, h, 0, buf, 64);
+        check_eq("read after truncate", n, 5);
+        if (n == 5) {
+            begin(); add("[fs] truncated content: "); add(buf); add(" ok\n"); flush();
+        }
+        sys_munmap((u64)buf, 1);
+        vfs_close(ramfs, h);
+    }
+
+    /* test unlink */
+    long u = vfs_unlink(ramfs, "/testfile");
+    check_eq("unlink", u, 0);
+    h = vfs_open(ramfs, "/testfile", &size);
+    check_eq("open after unlink", h, VFS_ENOENT);
+}
+
+static void test_rename(u64 ramfs) {
+    long c = vfs_create(ramfs, "/original", 0644);
+    check_ok("create for rename", c);
+    if (c < 0) return;
+    const char *data = "original data";
+    char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    mem_copy(wbuf, data, 13);
+    vfs_write(ramfs, c, 0, wbuf, 13);
+    sys_munmap((u64)wbuf, 1);
+    vfs_close(ramfs, c);
+
+    long r = vfs_rename(ramfs, "/original", "/renamed");
+    check_eq("rename", r, 0);
+
+    u64 size;
+    long h = vfs_open(ramfs, "/renamed", &size);
+    check_ok("open renamed", h);
+    if (h >= 0) {
+        char *buf = (char *)sys_mmap(0, 1, PROT_WRITE);
+        long n = vfs_read(ramfs, h, 0, buf, 64);
+        check_eq("read renamed", n, 13);
+        sys_munmap((u64)buf, 1);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/original", &size);
+    check_eq("open old name", h, VFS_ENOENT);
+
+    /* rename directory */
+    long md = vfs_mkdir(ramfs, "/olddir", 0755);
+    check_eq("mkdir for rename", md, 0);
+    r = vfs_rename(ramfs, "/olddir", "/newdir");
+    check_eq("rename dir", r, 0);
+    h = vfs_open(ramfs, "/newdir", &size);
+    check_ok("open renamed dir", h);
+    if (h >= 0) vfs_close(ramfs, h);
+}
+
+static void test_mkdir_rmdir(u64 ramfs) {
+    long md = vfs_mkdir(ramfs, "/subdir", 0755);
+    check_eq("mkdir", md, 0);
+    md = vfs_mkdir(ramfs, "/subdir", 0755);
+    check_eq("mkdir existing", md, VFS_EEXIST);
+
+    u64 size;
+    long h = vfs_open(ramfs, "/subdir", &size);
+    check_ok("open dir", h);
+    if (h >= 0) {
+        char *name = (char *)sys_mmap(0, 1, PROT_WRITE);
+        u64 type;
+        long n = vfs_readdir(ramfs, h, 0, name, &type);
+        check_eq("readdir empty", n, VFS_ENOENT);
+        sys_munmap((u64)name, 1);
+        vfs_close(ramfs, h);
+    }
+
+    /* create a file in subdir to test non-empty rmdir */
+    long c2 = vfs_create(ramfs, "/subdir/file", 0644);
+    check_ok("create in subdir", c2);
+    if (c2 >= 0) {
+        char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+        mem_copy(wbuf, "x", 1);
+        vfs_write(ramfs, c2, 0, wbuf, 1);
+        sys_munmap((u64)wbuf, 1);
+        vfs_close(ramfs, c2);
+    }
+
+    long rd = vfs_rmdir(ramfs, "/subdir");
+    check_eq("rmdir non-empty", rd, VFS_ENOTEMPTY);
+
+    long u = vfs_unlink(ramfs, "/subdir/file");
+    check_eq("unlink file in subdir", u, 0);
+
+    rd = vfs_rmdir(ramfs, "/subdir");
+    check_eq("rmdir empty", rd, 0);
+
+    h = vfs_open(ramfs, "/subdir", &size);
+    check_eq("open removed dir", h, VFS_ENOENT);
+}
+
+static void test_listing(u64 ramfs) {
+    u64 size;
+    long h = vfs_open(ramfs, "/", &size);
+    check_ok("open root", h);
+    if (h < 0) return;
+    char *name = (char *)sys_mmap(0, 1, PROT_WRITE);
+    u64 type;
+    begin();
+    add("[fs] root listing:\n"); flush();
+    for (u64 i = 0; vfs_readdir(ramfs, h, i, name, &type) == 0; i++) {
+        begin();
+        add("  "); add(name); add(type == VFS_DIR ? "/\n" : "\n");
+        flush();
+    }
+    sys_munmap((u64)name, 1);
+    vfs_close(ramfs, h);
+}
+
+void _start(void) {
+    console = (u64)ns_lookup("console");
+    u64 ramfs = (u64)ns_lookup("ramfs");
+
+    begin();
+    add("[fs] ramfs test starting\n"); flush();
+
+    test_basic(ramfs);
+    test_rename(ramfs);
+    test_mkdir_rmdir(ramfs);
+    test_listing(ramfs);
+
+    begin();
+    add("[fs] all tests completed\n"); flush();
+    sys_exit();
+}

@@ -1,0 +1,5 @@
+# Generated build output: never committed (AGENTS.md).
+src/out/
+
+# Fetched Toybox binary: built by src/tools/build-toybox.sh, never committed.
+src/linux-bin/

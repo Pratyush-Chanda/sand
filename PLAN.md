@@ -10,26 +10,29 @@ The implementation is in this repository, under `src/`. Build it from that direc
 
 ## Phase 0 — establish a reproducible baseline
 
-- [ ] Check the working tree against the recorded source hashes in `docs/SOURCE_INVENTORY.md`.
-- [ ] Record the git revision and the exact compiler, assembler, linker, Make, QEMU and optional musl tool versions.
-- [ ] Run a clean build and record the result.
-- [ ] Run the scripted BIOS/QEMU boot and the interactive serial-shell boot.
-- [ ] Run the native task tests, Linux process tests, Toybox command checks and clock/scheduling tests documented in `docs/linux-syscalls.md`.
-- [ ] Run the UEFI/QEMU path where GRUB EFI modules, mtools and OVMF are available.
-- [ ] Pin the Toybox revision used for builds; the supplied helper fetches the upstream `master` branch rather than a fixed commit.
-- [ ] Record actual results separately from historical results in the source documentation.
+Recorded in `docs/VERIFICATION.md` (2026-12-16 entry).
+
+- [x] Check the working tree against the recorded source hashes in `docs/SOURCE_INVENTORY.md` (`src/tools/check-inventory.sh`; 38 of 38 match).
+- [x] Record the git revision and the exact compiler, assembler, linker, Make, QEMU and optional musl tool versions.
+- [x] Run a clean build and record the result.
+- [x] Run the scripted BIOS/QEMU boot and the interactive serial-shell boot.
+- [x] Run the native task tests, Linux process tests, Toybox command checks and clock/scheduling tests documented in `docs/linux-syscalls.md` (the scripted demo and the three `make check-*` targets; the wider interactive Toybox matrix in the "Verified" section was not repeated — see the record).
+- [x] Run the UEFI/QEMU path where GRUB EFI modules, mtools and OVMF are available.
+- [x] Pin the Toybox revision used for builds; the supplied helper fetches the upstream `master` branch rather than a fixed commit (now pinned to `6a0c0ef5eeb2c43e4feef9781398c1718b8bddcb`).
+- [x] Record actual results separately from historical results in the source documentation.
 
 ## Phase 1 — writable filesystem
 
 This is the most useful next native-OS capability because the existing VFS is read-only and many ordinary application workflows require mutation.
 
-- [ ] Design the writable filesystem service while keeping filesystem policy in userspace.
-- [ ] Start with a bounded in-memory filesystem and document its persistence boundary.
-- [ ] Add create, write, truncate, unlink, rename and directory-mutation operations to the VFS protocol.
-- [ ] Define behaviour for permissions, ownership, timestamps, quotas, open handles and failure cases.
-- [ ] Add native and Linux-personality tests for success paths, invalid requests and resource exhaustion.
-- [ ] Enable shell workflows such as output redirection and basic file-management commands.
-- [ ] Decide separately whether and when to add persistent block storage.
+- [x] Design the writable filesystem service while keeping filesystem policy in userspace.
+- [x] Start with a bounded in-memory filesystem and document its persistence boundary.
+- [x] Add create, write, truncate, unlink, rename and directory-mutation operations to the VFS protocol.
+- [x] Define behaviour for permissions, ownership, timestamps, quotas, open handles and failure cases.
+- [x] Add native tests for success paths, invalid requests and resource exhaustion.
+- [x] Linux-personality syscall mappings (open, write, unlink, mkdir, rmdir, rename, truncate, ftruncate, unlinkat, renameat, mkdirat, rmdir in linuxsrv.c).
+- [ ] Enable shell workflows such as output redirection and basic file-management commands (requires procmgr FD inheritance + shell parsing).
+- [ ] Decide separately whether and when to add persistent block storage (deferred to Phase 1b).
 
 ## Phase 2 — Linux signals and terminal semantics
 

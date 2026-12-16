@@ -50,6 +50,7 @@ void _start(u64 flags) {                                          /* flags bit 0
      * can claim them. Only init may grant these capabilities. */
     bind_core("console", sys_spawn("console", SPAWN_IO, 0, 0));
     bind_core("vfs", sys_spawn("vfs", SPAWN_INITRD, 0, 0));
+    bind_core("ramfs", sys_spawn("ramfs", 0, 0, 0));               /* writable in-memory filesystem */
     bind_core("procmgr", sys_spawn("procmgr", SPAWN_PROCMGR, 0, 0));
     bind_core("linux", sys_spawn("linuxsrv", SPAWN_LINUX, 0, 0)); /* the Linux personality */
     if (flags & 1) sys_spawn("shell", 0, 0, 0);                   /* interactive: a prompt on the serial port */

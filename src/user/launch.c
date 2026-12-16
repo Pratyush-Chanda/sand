@@ -46,5 +46,11 @@ void _start(void) {
     long e = pm_spawn(pm, "elf-test", 0, 0);            /* S13 regression test */
     if (e >= 0) wait_dead(e);
     else print16(console, "[test] no elf-test\n");
+    long f = pm_spawn(pm, "esc-test", 0, 0);            /* S14 regression test */
+    if (f >= 0) wait_dead(f);
+    else print16(console, "[test] no esc-test\n");
+    long s = pm_spawn(pm, "fs-test", 0, 0);             /* Phase 1: ramfs regression test */
+    if (s >= 0) wait_dead(s);
+    else print16(console, "[test] no fs-test\n");
     sys_exit();
 }
