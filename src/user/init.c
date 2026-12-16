@@ -45,14 +45,15 @@ void _start(u64 flags) {                                          /* flags bit 0
     /* Watch for deaths: when a service dies its name must be released, so a restarted server
      * can take it back. The kernel only recycles a task slot once every watcher has seen the
      * death, so a released name can never end up pointing at an unrelated task that reused it. */
+    /* init needs WATCH to track service deaths and release names */
     sys_watch();
     /* init owns the core service names: it binds them to the servers it starts, so no task
      * can claim them. Only init may grant these capabilities. */
-    bind_core("console", sys_spawn("console", SPAWN_IO, 0, 0));
-    bind_core("vfs", sys_spawn("vfs", SPAWN_INITRD, 0, 0));
-    bind_core("ramfs", sys_spawn("ramfs", 0, 0, 0));               /* writable in-memory filesystem */
-    bind_core("procmgr", sys_spawn("procmgr", SPAWN_PROCMGR, 0, 0));
-    bind_core("linux", sys_spawn("linuxsrv", SPAWN_LINUX, 0, 0)); /* the Linux personality */
+    bind_core("console", sys_spawn("console", SPAWN_IO | SPAWN_WATCH, 0, 0));
+    bind_core("vfs", sys_spawn("vfs", SPAWN_INITRD | SPAWN_WATCH, 0, 0));
+    bind_core("ramfs", sys_spawn("ramfs", SPAWN_WATCH, 0, 0));               /* writable in-memory filesystem */
+    bind_core("procmgr", sys_spawn("procmgr", SPAWN_PROCMGR | SPAWN_WATCH, 0, 0));
+    bind_core("linux", sys_spawn("linuxsrv", SPAWN_LINUX | SPAWN_WATCH, 0, 0)); /* the Linux personality */
     if (flags & 1) sys_spawn("shell", 0, 0, 0);                   /* interactive: a prompt on the serial port */
     else           sys_spawn("launch", 0, 0, 0);                  /* otherwise: the scripted demo session */
     /* never send to a client unprompted: a name service that blocks on one deadlocks */

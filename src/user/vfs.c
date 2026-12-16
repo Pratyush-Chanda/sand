@@ -6,6 +6,8 @@
 #define WINDOW_PAGES 8
 #define MAX_FILES    128
 #define MAX_HANDLES  64
+#define MAX_HANDLES_PER_CLIENT 64    /* per-client handle quota (S3) */
+#define MAX_TASKS    16              /* must match kernel */
 #define PATH_MAX_LEN 200
 
 struct file { const char *name; const u8 *data; u64 size; u32 mode; u32 mtime; };
@@ -14,6 +16,7 @@ static int nfiles;
 
 struct handle { int used; u64 owner; int kind; int idx; char dir[PATH_MAX_LEN + 1]; };
 static struct handle handles[MAX_HANDLES];
+static int handles_per_client[MAX_TASKS];  /* count of handles per client (by task id) */
 
 /* ---- tar parsing ---------------------------------------------------------- */
 static u64 octal(const char *s, int n) {
@@ -116,7 +119,19 @@ static long do_open(const struct msg *m, u64 *extra) {
     char path[PATH_MAX_LEN + 1];
     if (get_path(m, path) < 0) return VFS_EINVAL;
     int idx = -1, kind = lookup(path, &idx);
+    long con = ns_lookup("console");
+    if (con >= 0) {
+        char buf[48];
+        int len = 0;
+        buf[len++] = '['; buf[len++] = 'v'; buf[len++] = 'f'; buf[len++] = 's'; buf[len++] = ']'; buf[len++] = ' ';
+        buf[len++] = path[0]; buf[len++] = path[1]; buf[len++] = path[2]; buf[len++] = path[3];
+        buf[len++] = ' '; buf[len++] = 'k'; buf[len++] = '='; buf[len++] = '0' + kind;
+        buf[len++] = '\n'; buf[len] = 0;
+        print16(con, buf);
+    }
     if (!kind) return VFS_ENOENT;
+    if (m->from < MAX_TASKS && handles_per_client[m->from] >= MAX_HANDLES_PER_CLIENT)
+        return VFS_ENOMEM;  /* per-client quota exceeded */
     for (int h = 0; h < MAX_HANDLES; h++) {
         if (handles[h].used) continue;
         handles[h].used = 1;
@@ -125,6 +140,7 @@ static long do_open(const struct msg *m, u64 *extra) {
         handles[h].idx = idx;
         mem_copy(handles[h].dir, path, slen(path) + 1);
         *extra = kind == VFS_FILE ? files[idx].size : 0;
+        if (m->from < MAX_TASKS) handles_per_client[m->from]++;
         return h;
     }
     return VFS_ENOMEM;
@@ -173,6 +189,22 @@ void _start(void) {
     long base = sys_initrd_map(&size);
     if (base == -1) sys_exit();                      /* not privileged: nothing to serve */
     parse_tar((const u8 *)base, size);
+    long con = ns_lookup("console");
+    if (con >= 0) {
+        char buf[32];
+        int len = 0;
+        const char *msg = "[vfs] parsed ";
+        while (msg[len]) buf[len++] = msg[len];
+        int n = nfiles;
+        char digits[16];
+        int d = 0;
+        if (n == 0) digits[d++] = '0';
+        while (n > 0) { digits[d++] = '0' + (n % 10); n /= 10; }
+        while (d--) buf[len++] = digits[d];
+        buf[len++] = ' files\n';
+        buf[len] = 0;
+        print16(con, buf);
+    }
     ns_register("vfs");
     sys_watch();                                     /* hear about clients that die */
 
@@ -180,9 +212,14 @@ void _start(void) {
         struct msg m;
         sys_recv_win(&m, WINDOW, WINDOW_PAGES);
         if (m.from == KERNEL_FROM) {                 /* kernel notice: close the dead task's files */
-            if (m.tag == MSG_TASK_DIED)
+            if (m.tag == MSG_TASK_DIED) {
                 for (int h = 0; h < MAX_HANDLES; h++)
-                    if (handles[h].used && handles[h].owner == m.a) handles[h].used = 0;
+                    if (handles[h].used && handles[h].owner == m.a) {
+                        handles[h].used = 0;
+                        if (m.a < MAX_TASKS && handles_per_client[m.a] > 0)
+                            handles_per_client[m.a]--;
+                    }
+            }
             continue;
         }
         long result = VFS_EINVAL;
@@ -194,7 +231,10 @@ void _start(void) {
         case VFS_READDIR: result = do_readdir(&m, &extra); break;
         case VFS_CLOSE: {
             struct handle *h = get_handle(m.a, m.from);
-            if (h) { h->used = 0; result = 0; } else result = VFS_EBADF;
+            if (h) { h->used = 0; result = 0;
+                if (m.from < MAX_TASKS && handles_per_client[m.from] > 0)
+                    handles_per_client[m.from]--;
+            } else result = VFS_EBADF;
             break;
         }
         }

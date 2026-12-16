@@ -50,11 +50,20 @@ enum {
     SYS_CLOCK        = 26,   /* rdi=0 realtime (UTC) / 1 monotonic            -> nanoseconds since 1970 / boot */
     SYS_TIMER_SET    = 27,   /* rdi=deadline in monotonic ns (0 = cancel): one timer per task; when it is due the
                                 task gets MSG_TIMER at its next receive-from-anyone  -> 0 */
+    /* non-blocking reply (L4-style): only delivers if dest is in T_RECV waiting for this sender.
+     * Returns 0 on success, -1 if dest not ready. Does not block. -> 0 / -1 */
+    SYS_REPLY        = 28,   /* rdi=dest rsi=tag rdx=a r10=b r8=grant_va r9=grant_pages|GRANT_WRITE */
+    /* send/recv with timeout: rdi=dest (send) or window_va (recv), rsi=tag/pages, rdx=a/from,
+     * r10=b, r8=grant_va/window_pages, r9=grant_pages|GRANT_WRITE | (timeout_ns << 32)
+     * If timeout_ns != 0 and expires, rax = -ETIMEDOUT (-110) instead of blocking. */
+    SYS_SEND_TO      = 29,
+    SYS_RECV_TO      = 30,
 };
 enum { SPAWN_IO = 1,                   /* grant IOPL=3 (only privileged tasks may ask)   */
        SPAWN_INITRD = 2,               /* may call SYS_INITRD_MAP (the VFS server)        */
        SPAWN_PROCMGR = 4,              /* may call SYS_TASK_* (the process manager)       */
-       SPAWN_LINUX = 8 };              /* may call SYS_LX_* (the Linux personality server) */
+       SPAWN_LINUX = 8,                /* may call SYS_LX_* (the Linux personality server) */
+       SPAWN_WATCH = 16 };             /* may call SYS_WATCH (receive death notifications) */
 #define START_LINUX(server_id) (((u64)(server_id) + 1) << 8)   /* SYS_TASK_START flag: run under that server */
 enum { PROT_WRITE = 1 };
 #define GRANT_WRITE (1ULL << 32)       /* in r9 of SYS_SEND: map the pages writable */

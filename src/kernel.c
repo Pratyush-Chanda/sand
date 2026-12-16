@@ -363,8 +363,11 @@ static void unmap_range(struct task *t, u64 va, u64 n) {
 }
 
 static int mmap_range_ok(u64 va, u64 n) {
+    u64 bytes = n * 4096;
+    /* Use subtraction to avoid overflow: check that the range fits in the window
+     * without computing va + bytes (which wraps for va near 2^64). */
     return !(va & 0xFFF) && n && n <= (UVIRT_MMAP_END - UVIRT_MMAP_BASE) / 4096 &&
-           va >= UVIRT_MMAP_BASE && va + n * 4096 <= UVIRT_MMAP_END;
+           va >= UVIRT_MMAP_BASE && bytes <= UVIRT_MMAP_END - va;
 }
 
 static u64 do_mmap(struct task *me, u64 hint, u64 n, u64 prot) {
@@ -572,10 +575,15 @@ static long spawn_elf(const char *name, u64 flags, u64 a0, u64 a1, int child_pri
     return id;
 }
 
-/* a dead slot becomes reusable once its memory is gone AND every watcher has seen the death */
+/* a dead slot becomes reusable once its memory is gone AND every watcher has seen the death.
+ * We free the address space here when the last watcher acknowledges, so we don't depend on
+ * reap() which only runs when there are no runnable tasks. */
 static void maybe_free_slot(int id) {
     struct task *t = &tasks[id];
-    if (t->state == T_DEAD && !t->cr3 && !t->unacked) t->state = T_FREE;
+    if (t->state == T_DEAD && !t->unacked) {
+        if (t->cr3) aspace_free(t);
+        t->state = T_FREE;
+    }
 }
 
 /* give every frame and table of dead tasks back (never the one currently loaded in CR3) */
@@ -665,7 +673,13 @@ static void timer_tick(void) {
         t->timer_deadline = 0;
         if (t->state == T_DEAD || t->state == T_FREE) continue;
         t->timer_pending = 1;
-        if (t->state == T_RECV && t->recv_from >= MAX_TASKS) deliver_timer(t);
+        if (t->state == T_RECV && t->recv_from >= MAX_TASKS) {
+            deliver_timer(t);
+        } else if (t->state == T_SEND || (t->state == T_RECV && t->recv_from < MAX_TASKS)) {
+            /* Task blocked in send/recv with timeout: fail with ETIMEDOUT (-110) */
+            t->r.rax = (u64)-110;
+            t->state = T_READY;
+        }
     }
 }
 
@@ -716,7 +730,7 @@ static void schedule(void) {                         /* round-robin; may pick cu
             int t = (cur + i) % MAX_TASKS;
             if (tasks[t].state == T_READY) { cur = t; slice = 0; return; }
         }
-        if ((interactive && have_irq_owner()) || have_timers()) {   /* nothing to run: wait for an interrupt */
+        if (have_irq_owner() || have_timers()) {   /* nothing to run: wait for an interrupt */
             if (read_cr3() != (u64)pml4) { write_cr3((u64)pml4); reap(); }   /* free dead tasks meanwhile */
             __asm__ volatile("sti; hlt; cli");       /* sti takes effect after the next instruction: no lost wakeup */
             continue;
@@ -740,6 +754,17 @@ static void task_die(int id) {
     if (d->lx_server) {
         tasks[d->lx_server - 1].lx_pending &= ~(1u << id);
         tasks[d->lx_server - 1].lx_new_pending &= ~(1u << id);
+        /* Notify the Linux server that this Linux task has died, so it can
+         * update its process table and wake up any waiters. The Linux server
+         * is typically a watcher (via sys_watch), but if it's in T_RUNNING
+         * the watcher loop skips it. We set death_pending here unconditionally;
+         * the watcher loop may also set it (idempotent). deliver_death is NOT
+         * called here to avoid double-delivery; the next sys_recv will deliver. */
+        struct task *ls = &tasks[d->lx_server - 1];
+        if (ls->state != T_DEAD && ls->state != T_FREE && ls->state != T_NEW) {
+            ls->death_pending |= 1u << id;
+            d->unacked++;
+        }
     }
     while (d->death_pending) {                       /* notices this task will never read */
         int b = __builtin_ctz(d->death_pending);
@@ -766,6 +791,17 @@ static void task_die(int id) {
         t->death_pending |= 1u << id;
         d->unacked++;
         if (t->state == T_RECV && t->recv_from >= MAX_TASKS) deliver_death(t);
+    }
+    /* Also notify the creator (parent) of the dead task, so it can wait for children
+     * without needing SPAWN_WATCH capability. Only notify if the creator is not
+     * already watching (which would deliver via the watcher loop above). */
+    if (d->creator >= 0 && d->creator < MAX_TASKS && d->creator != id) {
+        struct task *c = &tasks[d->creator];
+        if (c->state != T_DEAD && c->state != T_FREE && c->state != T_NEW && !c->watching) {
+            c->death_pending |= 1u << id;
+            d->unacked++;
+            if (c->state == T_RECV && c->recv_from >= MAX_TASKS) deliver_death(c);
+        }
     }
 }
 
@@ -836,6 +872,87 @@ static void sys_recv(struct task *me, struct regs *f) {
     schedule();
 }
 
+/* Non-blocking reply (L4-style): only delivers if dest is in T_RECV waiting for
+ * this sender. Returns 0 on success, -1 if dest not ready. Does not block.
+ * This prevents servers from freezing when a client sends a request and never
+ * receives the reply (SECURITY.md S1). */
+static void sys_reply(struct task *me, struct regs *f) {
+    u64 dest = f->rdi, tag = f->rsi, a = f->rdx, b = f->r10;
+    u64 gva = f->r8, gn = f->r9 & 0xFFFFFFFFULL, gw = (f->r9 & GRANT_WRITE) ? 1 : 0;
+    if (dest >= MAX_TASKS || tasks[dest].state == T_DEAD || tasks[dest].state == T_FREE ||
+        tasks[dest].state == T_NEW || tasks[dest].state == T_LXWAIT ||
+        !grant_valid(me, gva, gn, (int)gw)) {
+        me->r.rax = (u64)-1;
+        return;
+    }
+    me->r.rax = 0;
+    if (tasks[dest].state == T_RECV &&
+        (tasks[dest].recv_from >= MAX_TASKS || tasks[dest].recv_from == (u64)cur)) {
+        deliver(&tasks[dest], cur, tag, a, b, gva, gn, gw);
+    } else {
+        me->r.rax = (u64)-1;  /* destination not ready to receive */
+    }
+}
+
+/* Send with timeout: if timeout_ns != 0 (passed in upper 32 bits of r9) and
+ * the send would block, set a timer and go to T_SEND. If timer expires before
+ * the destination receives, fail with -ETIMEDOUT (-110). */
+static void sys_send_to(struct task *me, struct regs *f) {
+    u64 dest = f->rdi, tag = f->rsi, a = f->rdx, b = f->r10;
+    u64 gva = f->r8, gn = f->r9 & 0xFFFFFFFFULL, gw = (f->r9 & GRANT_WRITE) ? 1 : 0;
+    u64 timeout_ns = (f->r9 >> 32) & 0xFFFFFFFFULL;
+    if (dest >= MAX_TASKS || tasks[dest].state == T_DEAD || tasks[dest].state == T_FREE ||
+        tasks[dest].state == T_NEW || tasks[dest].state == T_LXWAIT ||
+        !grant_valid(me, gva, gn, (int)gw)) {
+        me->r.rax = (u64)-1;
+        return;
+    }
+    me->r.rax = 0;
+    if (tasks[dest].state == T_RECV &&
+        (tasks[dest].recv_from >= MAX_TASKS || tasks[dest].recv_from == (u64)cur)) {
+        deliver(&tasks[dest], cur, tag, a, b, gva, gn, gw);
+    } else {
+        if (timeout_ns) {
+            me->timer_deadline = ticks * (1000000000ULL / HZ) + timeout_ns;
+            me->timer_pending = 0;
+        }
+        me->state = T_SEND;
+        me->dest = dest; me->tag = tag; me->a = a; me->b = b;
+        me->g_va = gva; me->g_n = gn; me->g_write = gw;
+        schedule();
+    }
+}
+
+/* Recv with timeout: if timeout_ns != 0 (passed in r10) and no message is
+ * available, set a timer and go to T_RECV. If timer expires before a message
+ * arrives, fail with -ETIMEDOUT (-110). */
+static void sys_recv_to(struct task *me, struct regs *f) {
+    me->w_va = f->rdi;
+    me->w_n = f->rsi;
+    me->recv_from = f->rdx;
+    u64 timeout_ns = f->r10;  /* passed in r10 by wrapper */
+    int any = f->rdx >= MAX_TASKS;
+    if (any && me->timer_pending) { deliver_timer(me); return; }
+    if (any && me->irq_pending) { deliver_irq(me); return; }
+    if (any && me->lx_new_pending) { deliver_lxnew(me); return; }
+    if (any && me->lx_pending) { deliver_lx(me); return; }
+    if (any && me->death_pending) { deliver_death(me); return; }
+    for (int s = 0; s < MAX_TASKS; s++) {
+        struct task *t = &tasks[s];
+        if (t->state == T_SEND && t->dest == (u64)cur && (any || (u64)s == f->rdx)) {
+            deliver(me, s, t->tag, t->a, t->b, t->g_va, t->g_n, t->g_write);
+            t->state = T_READY;
+            return;
+        }
+    }
+    if (timeout_ns) {
+        me->timer_deadline = ticks * (1000000000ULL / HZ) + timeout_ns;
+        me->timer_pending = 0;
+    }
+    me->state = T_RECV;
+    schedule();
+}
+
 /* copy a NUL-terminated string out of a task's memory; 0 on success */
 static int copy_user_str(struct task *t, u64 uva, char *out, int max) {
     for (int i = 0; i < max; i++) {
@@ -856,10 +973,13 @@ static void sys_spawn(struct task *me, struct regs *f) {   /* bootstrap path: on
 }
 
 /* ---- building tasks from userspace (process manager) -------------------- */
+/* The "creator" field tracks who gets death notifications (the requester).
+ * The task is built by procmgr (SPAWN_PROCMGR), so owned_new allows any
+ * SPAWN_PROCMGR caller to operate on a T_NEW task. */
 static struct task *owned_new(struct task *me, u64 tid) {
     if (!(me->caps & SPAWN_PROCMGR) || tid >= MAX_TASKS) return 0;
     struct task *t = &tasks[tid];
-    return (t->state == T_NEW && t->creator == cur) ? t : 0;
+    return (t->state == T_NEW) ? t : 0;
 }
 
 static void sys_task_create(struct task *me, struct regs *f) {
@@ -871,7 +991,11 @@ static void sys_task_create(struct task *me, struct regs *f) {
     struct task *t = &tasks[id];
     memset(t, 0, sizeof *t);
     for (int i = 0; i < 31 && name[i]; i++) t->name[i] = name[i];
-    t->creator = cur;
+    /* Allow procmgr to specify the original requester as the creator (for death notifications).
+     * f->rsi = creator task ID, or 0 to use the caller (procmgr). */
+    u64 creator = f->rsi;
+    t->creator = (creator < (u64)MAX_TASKS && tasks[creator].state != T_FREE && tasks[creator].state != T_DEAD)
+                 ? (int)creator : cur;
     t->state = T_NEW;
     if (aspace_create(t) < 0) { t->state = T_DEAD; return; }
     me->r.rax = (u64)id;
@@ -933,7 +1057,16 @@ static void sys_task_destroy(struct task *me, struct regs *f) {
     struct task *t = owned_new(me, f->rdi);
     me->r.rax = (u64)-1;
     if (!t) return;
-    t->state = T_DEAD;                                /* reaped on the way out */
+    /* If the task was started (state != T_NEW), use task_die to properly notify
+     * the creator and any watchers. For T_NEW tasks (failed spawns), free silently. */
+    if (t->state != T_NEW) {
+        task_die(t - tasks);
+    } else if (t->unacked == 0) {
+        if (t->cr3) aspace_free(t);
+        t->state = T_FREE;
+    } else {
+        t->state = T_DEAD;
+    }
     me->r.rax = 0;
 }
 
@@ -1144,6 +1277,7 @@ static void sys_lx_fork(struct task *me, struct regs *f) {
     c->lx_server = p->lx_server;
     c->fs_base = p->fs_base;
     c->mapped_pages = p->mapped_pages;
+    c->creator = p->creator;                          /* inherit creator so death notifications reach the requester */
     memcpy(c->fpu, p->fpu, sizeof c->fpu);
     c->r = p->r;
     c->r.rax = 0;                                     /* fork() returns 0 in the child */
@@ -1152,6 +1286,9 @@ static void sys_lx_fork(struct task *me, struct regs *f) {
     if (aspace_create(c) < 0 || clone_user(p, c) < 0) return;
     c->state = T_READY;
     me->r.rax = (u64)id;
+    /* Do NOT notify the Linux server via MSG_LX_NEWPROC for forked children.
+     * The Linux server handles fork by calling proc_clone itself in do_fork.
+     * MSG_LX_NEWPROC is only for tasks started via procmgr (execve). */
 }
 
 static void sys_lx_exec(struct task *me, struct regs *f) {
@@ -1165,7 +1302,9 @@ static void sys_lx_exec(struct task *me, struct regs *f) {
     u64 old = c->cr3;                                 /* swap address spaces: the old image goes with n */
     c->cr3 = n->cr3;
     n->cr3 = old;
-    n->state = T_DEAD;                                /* never ran: reaped silently, frees the old image */
+    /* Properly terminate the old task so its slot is freed and creator notified */
+    int old_id = n - tasks;
+    task_die(old_id);
     memset(&c->r, 0, sizeof c->r);                    /* nothing of the old program survives in registers */
     c->r.rip = entry; c->r.cs = UCODE; c->r.ss = UDATA; c->r.rsp = rsp; c->r.rflags = 0x202;
     c->fs_base = 0;
@@ -1266,7 +1405,8 @@ static struct regs *trap_dispatch(struct regs *f) {
         case SYS_TASK_MAP:     sys_task_map(me, f); break;
         case SYS_TASK_START:   sys_task_start(me, f); break;
         case SYS_TASK_DESTROY: sys_task_destroy(me, f); break;
-        case SYS_WATCH:        me->watching = 1; me->r.rax = 0; break;
+        case SYS_WATCH:        if (!(me->caps & SPAWN_WATCH)) { me->r.rax = (u64)-1; break; }
+                         me->watching = 1; me->r.rax = 0; break;
         case SYS_LX_GETREGS:   sys_lx_getregs(me, f); break;
         case SYS_LX_SETREGS:   sys_lx_setregs(me, f); break;
         case SYS_LX_COPY:      sys_lx_copy(me, f); break;
@@ -1282,6 +1422,9 @@ static struct regs *trap_dispatch(struct regs *f) {
         case SYS_TIMER_SET:    sys_timer_set(me, f); break;
         case SYS_IRQ_REGISTER: sys_irq_register(me, f); break;
         case SYS_IRQ_ACK:      sys_irq_ack(me, f); break;
+        case SYS_REPLY:        sys_reply(me, f); break;
+        case SYS_SEND_TO:      sys_send_to(me, f); break;
+        case SYS_RECV_TO:      sys_recv_to(me, f); break;
         case SYS_EXIT:   task_die(cur); schedule(); break;
         default:         me->r.rax = (u64)-1; break;
         }
@@ -1346,7 +1489,7 @@ void kmain(void) {
     boot_epoch = rtc_epoch();
     pit_init();
     pic_unmask(0);                                   /* the timer: from here on user programs get preempted */
-    long id = spawn_elf("init", 0, interactive ? 1 : 0, 0, 1);         /* init is the only privileged task */
+    long id = spawn_elf("init", SPAWN_WATCH, interactive ? 1 : 0, 0, 1); /* init is the only privileged task */
     if (id < 0) panic("cannot start init");
     cur = (int)id;
     write_cr3(tasks[cur].cr3);

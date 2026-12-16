@@ -21,6 +21,8 @@
  * already been taken. */
 #define MAX_SEGMENT_BYTES (256ULL * 4096)      /* 1 MiB per segment */
 #define MAX_IMAGE_BYTES   (16ULL << 20)        /* 16 MiB per image */
+#define MAX_TASKS_PER_REQUESTER 32             /* per-requester task quota (S7) */
+#define MAX_TASKS    16                        /* must match kernel */
 
 struct ehdr {
     u8 ident[16]; u16 type, machine; u32 version; u64 entry, phoff, shoff;
@@ -30,6 +32,7 @@ struct phdr { u32 type, flags; u64 offset, vaddr, paddr, filesz, memsz, align; }
 
 static long vfs_id;
 static long lx_id = -1;                        /* the Linux server, looked up on first use */
+static int tasks_per_requester[MAX_TASKS];     /* per-requester task quota (S7) */
 
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 
@@ -41,6 +44,7 @@ struct launch {
     const char **argv, **envp;
     int is_linux, start;                       /* start = 0: build only, for execve */
     u64 a0, a1;
+    u64 requester;                             /* original requester task ID (for death notifications) */
     u64 out_tid, out_entry, out_rsp, out_image_end;
 };
 
@@ -107,20 +111,33 @@ static long load_program(struct launch *L) {
     u64 size, pages;
     long err = VFS_ENOENT;
     char *buf = slurp(L->path, &size, &pages, &err);
-    if (!buf) return err;
+    if (!buf) {
+        long con = ns_lookup("console");
+        if (con >= 0) { print16(con, "[pm] slurp fail\n"); }
+        return err;
+    }
 
     long result = -8;                                          /* ENOEXEC unless it all works */
     long tid = -1;
     const struct ehdr *eh = (const struct ehdr *)buf;
+    long con = ns_lookup("console");
+    if (con >= 0) { print16(con, "[pm] ELF check\n"); }
     if (eh->ident[0] != 0x7F || eh->ident[1] != 'E' || eh->ident[2] != 'L' || eh->ident[3] != 'F' ||
         eh->ident[4] != 2 || eh->ident[5] != 1 || eh->type != 2 || eh->machine != 62 ||
         eh->phentsize != sizeof(struct phdr) || eh->phnum == 0 || eh->phnum > 16 ||
         eh->phoff > size || (u64)eh->phnum * sizeof(struct phdr) > size - eh->phoff ||
-        eh->entry < CODE_BASE || eh->entry >= CODE_END)
+        eh->entry < CODE_BASE || eh->entry >= CODE_END) {
+        if (con >= 0) { print16(con, "[pm] ELF hdr fail\n"); }
         goto out;
+    }
 
-    tid = sys_task_create(L->name);
-    if (tid < 0) { result = VFS_ENOMEM; goto out; }
+    if (con >= 0) { print16(con, "[pm] task_create\n"); }
+    tid = sys_task_create(L->name, L->requester);
+    if (tid < 0) {
+        if (con >= 0) { print16(con, "[pm] task_create fail\n"); }
+        result = VFS_ENOMEM; goto out;
+    }
+    if (con >= 0) { print16(con, "[pm] task_create ok\n"); }
     u64 image_end = 0, phdr_va = 0, image_bytes = 0;
 
     for (int i = 0; i < eh->phnum; i++) {
@@ -151,6 +168,7 @@ static long load_program(struct launch *L) {
         sys_munmap((u64)s, np);                                /* the child keeps its own reference */
         if (mr < 0) goto fail;
     }
+    if (con >= 0) { print16(con, "[pm] segments ok\n"); }
 
     long st = sys_mmap(0, STACK_PAGES, PROT_WRITE);
     if (st == -1) { result = VFS_ENOMEM; goto fail; }
@@ -165,6 +183,7 @@ static long load_program(struct launch *L) {
     long sr = sys_task_map((u64)tid, UVIRT_STACK_TOP - STACK_PAGES * 4096ULL, (u64)st, STACK_PAGES, PROT_WRITE);
     sys_munmap((u64)st, STACK_PAGES);
     if (sr < 0) goto fail;
+    if (con >= 0) { print16(con, "[pm] stack ok\n"); }
 
     if (L->start) {
         if (sys_task_start((u64)tid, eh->entry, sp, L->a0, a1, flags) < 0) goto fail;
@@ -174,6 +193,7 @@ static long load_program(struct launch *L) {
     }
     L->out_tid = (u64)tid;
     result = tid;
+    if (con >= 0) { print16(con, "[pm] spawn ok\n"); }
     goto out;
 
 fail:
@@ -208,7 +228,9 @@ static int split_words(char *cmd, const char **tok, int max) {
 static const char *default_env[] = { "PATH=/linux", "HOME=/", "USER=root", "TERM=vt100" };
 
 /* PM_SPAWN / PM_SPAWN_LINUX: a command line "name arg ..." */
-static long do_spawn(char *cmd, u64 a0, u64 a1, int is_linux) {
+static long do_spawn(char *cmd, u64 a0, u64 a1, int is_linux, u64 requester) {
+    if (requester < MAX_TASKS && tasks_per_requester[requester] >= MAX_TASKS_PER_REQUESTER)
+        return VFS_ENOMEM;  /* per-requester quota exceeded */
     const char *tok[MAXARGS + 1], *argv[MAXARGS + 1];
     int n = split_words(cmd, tok, MAXARGS);
     if (!n) return VFS_EINVAL;
@@ -225,8 +247,11 @@ static long do_spawn(char *cmd, u64 a0, u64 a1, int is_linux) {
     for (int i = 1; i < n; i++) argv[i] = tok[i];
     struct launch L = { .path = path, .name = tok[0], .argc = n, .argv = argv,
                         .envc = is_linux ? 4 : 0, .envp = default_env,
-                        .is_linux = is_linux, .start = 1, .a0 = a0, .a1 = a1 };
-    return load_program(&L);
+                        .is_linux = is_linux, .start = 1, .a0 = a0, .a1 = a1,
+                        .requester = requester };
+    long r = load_program(&L);
+    if (r >= 0 && requester < MAX_TASKS) tasks_per_requester[requester]++;
+    return r;
 }
 
 /* PM_EXEC_LINUX: the request page is already mapped at `page`; results are written back into it */
@@ -253,7 +278,8 @@ static long do_exec(char *page, u64 argc, u64 envc) {
     const char *name = path;                                               /* task name = last path part */
     for (const char *c = path; *c; c++) if (*c == '/' && c[1]) name = c + 1;
     struct launch L = { .path = path, .name = name, .argc = (int)argc, .argv = argv,
-                        .envc = (int)envc, .envp = envp, .is_linux = 1, .start = 0 };
+                        .envc = (int)envc, .envp = envp, .is_linux = 1, .start = 0,
+                        .requester = 0 };    /* execve: creator is the Linux server (caller) */
     long r = load_program(&L);
     if (r < 0) return r;
     u64 *hdr = (u64 *)page;
@@ -285,7 +311,7 @@ void _start(void) {
             for (u64 i = 0; i < n; i++) name[i] = ((const char *)m.map_va)[i];
             name[n] = 0;
             sys_munmap(m.map_va, m.map_n);
-            r = do_spawn(name, m.b & 0xFFFFFFFFULL, m.b >> 32, m.tag == PM_SPAWN_LINUX);
+            r = do_spawn(name, m.b & 0xFFFFFFFFULL, m.b >> 32, m.tag == PM_SPAWN_LINUX, m.from);
         }
         sys_send(m.from, MSG_REPLY, (u64)r, 0);
     }

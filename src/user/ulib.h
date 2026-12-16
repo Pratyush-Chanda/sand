@@ -70,9 +70,9 @@ static inline long sys_watch(void) {
     __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_WATCH) : "memory");
     return ret;
 }
-static inline long sys_task_create(const char *name) {
+static inline long sys_task_create(const char *name, u64 creator) {
     long ret;
-    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_TASK_CREATE), "D"(name) : "memory");
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_TASK_CREATE), "D"(name), "S"(creator) : "memory");
     return ret;
 }
 static inline long sys_task_map(u64 tid, u64 dst, u64 src, u64 pages, u64 prot) {
@@ -188,6 +188,52 @@ static inline long sys_irq_ack(u64 irq) {
     long ret;
     __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_IRQ_ACK), "D"(irq) : "memory");
     return ret;
+}
+
+/* non-blocking reply: only delivers if dest is in T_RECV waiting for this sender */
+static inline long sys_reply(u64 dest, u64 tag, u64 a, u64 b, u64 va, u64 pages, int writable) {
+    register u64 r10 __asm__("r10") = b;
+    register u64 r8 __asm__("r8") = va;
+    register u64 r9 __asm__("r9") = pages | (writable ? GRANT_WRITE : 0);
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_REPLY), "D"(dest), "S"(tag), "d"(a), "r"(r10), "r"(r8), "r"(r9)
+                     : "memory");
+    return ret;
+}
+static inline long sys_reply_simple(u64 dest, u64 tag, u64 a, u64 b) {
+    return sys_reply(dest, tag, a, b, 0, 0, 0);
+}
+
+/* send with timeout: timeout_ns in upper 32 bits of r9 */
+static inline long sys_send_to(u64 dest, u64 tag, u64 a, u64 b, u64 va, u64 pages, int writable, u64 timeout_ns) {
+    register u64 r10 __asm__("r10") = b;
+    register u64 r8 __asm__("r8") = va;
+    register u64 r9 __asm__("r9") = (pages | (writable ? GRANT_WRITE : 0)) | (timeout_ns << 32);
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_SEND_TO), "D"(dest), "S"(tag), "d"(a), "r"(r10), "r"(r8), "r"(r9)
+                     : "memory");
+    return ret;
+}
+static inline long sys_send_to_simple(u64 dest, u64 tag, u64 a, u64 b, u64 timeout_ns) {
+    return sys_send_to(dest, tag, a, b, 0, 0, 0, timeout_ns);
+}
+
+/* recv with timeout: timeout_ns passed in r10 (free for recv) */
+static inline long sys_recv_to(struct msg *m, u64 from, u64 win_va, u64 win_pages, u64 timeout_ns) {
+    register u64 r10 __asm__("r10") = timeout_ns;
+    register u64 r8 __asm__("r8");
+    register u64 r9 __asm__("r9");
+    u64 sender, tag = win_va, a = win_pages, b = from;
+    __asm__ volatile("int $0x80" : "=a"(sender), "+D"(tag), "+S"(a), "+d"(b), "=r"(r8), "=r"(r9)
+                     : "a"((u64)SYS_RECV_TO), "r"(r10)
+                     : "memory");
+    m->from = sender; m->tag = tag; m->a = a; m->b = b; m->map_va = r8; m->map_n = r9;
+    return sender;
+}
+static inline long sys_recv_to_simple(struct msg *m, u64 timeout_ns) {
+    return sys_recv_to(m, (u64)-1, 0, 0, timeout_ns);
 }
 
 static inline __attribute__((noreturn)) void sys_exit(void) {
