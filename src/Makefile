@@ -4,7 +4,7 @@ KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
 
-USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch launch-ns linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
 
 all: $(OUT)/kernel.elf $(OUT)/initrd.tar
