@@ -61,8 +61,11 @@ struct proc {
     int in_pos, in_len;
     int parent;                             /* the Linux process that forked us, or -1 */
     int pgrp;                               /* process group ID */
+    int session;                            /* session ID (for job control) */
+    int tty_pgrp;                           /* foreground process group on controlling tty */
     u8 cloexec[MAXFD];                      /* close-on-exec flag per descriptor */
     int exited, exit_status;                /* exit_group() called: wait4 status; else we were killed by a fault */
+    int stopped;                            /* stopped by job control signal (SIGSTOP, SIGTSTP, etc.) */
     int blk, blk_of;                        /* parked in the server: what for, and which open file */
     u64 blk_buf, blk_count, blk_done;       /* ... its user buffer, bytes left, bytes already done (or wait4 pid) */
     u64 wake_ns;                            /* BLK_SLEEP: monotonic time to wake at */
@@ -70,6 +73,9 @@ struct proc {
     u64 sigmask;                            /* blocked signals */
     u64 pending;                            /* pending signals */
     int in_sighandler;                      /* currently executing a signal handler */
+    /* credentials for permission checks */
+    u32 uid, gid, euid, egid;
+    u32 suid, sgid;                         /* saved set-user-ID and set-group-ID */
 };
 struct pipe { int used, readers, writers; u32 head, len; u8 buf[PIPEBUF]; };
 struct zombie { int used, parent, pid, status; };      /* a child that exited before its parent waited */
@@ -86,6 +92,11 @@ static void deliver_signal(u64 tid);
 static void queue_signal(u64 tid, int sig);
 static long do_setpgid(u64 tid, struct proc *p, long pid, long pgid);
 static long do_getpgrp(u64 tid);
+static long do_setsid(u64 tid, struct proc *p);
+static long do_getsid(u64 tid, long pid);
+static long do_tcsetpgrp(u64 tid, struct proc *p, long fd, long pgid);
+static long do_tcgetpgrp(u64 tid, struct proc *p, long fd);
+static long do_ioctl(u64 tid, struct proc *p, long fd, long request, u64 arg);
 static struct ofile ofiles[MAXOF];
 static struct proc procs[16];
 static u64 console, vfs, ramfs;
@@ -212,12 +223,17 @@ static void proc_init(u64 tid, u64 image_end) {          /* a Linux task started
     p->used = 1;
     p->parent = -1;
     p->pgrp = (int)tid + 1;   /* each process starts in its own process group */
+    p->session = (int)tid + 1; /* each process starts in its own session */
+    p->tty_pgrp = 0;           /* no controlling tty yet */
+    p->stopped = 0;            /* not stopped */
     p->brk_start = p->brk_mapped_end = p->brk_cur = image_end;
     p->mmap_next = UVIRT_MMAP_BASE;
     for (int i = 0; i < MAXFD; i++) p->fd[i] = -1;
     p->cwd[0] = '/';
     p->fd[0] = of_in; p->fd[1] = of_out; p->fd[2] = of_out;
     ofiles[of_in].refs++; ofiles[of_out].refs += 2;
+    /* credentials: all start as root (uid 0) for now */
+    p->uid = p->gid = p->euid = p->egid = p->suid = p->sgid = 0;
     proc_init_signal(tid);
 }
 
@@ -231,6 +247,7 @@ static void proc_clone(u64 parent, u64 child) {          /* fork: the child star
     c->pending = 0;           /* child doesn't inherit parent's pending signals */
     c->in_sighandler = 0;
     for (int i = 0; i < MAXFD; i++) if (c->fd[i] >= 0) ofiles[c->fd[i]].refs++;
+    /* credentials are inherited (copied via mem_copy) */
 }
 
 static void proc_exit(u64 tid) {
@@ -285,6 +302,26 @@ static void send_signal_to_pgrp(int pgrp, int sig) {
     }
 }
 
+/* Continue a stopped process */
+static void continue_process(u64 tid) {
+    struct proc *p = &procs[tid];
+    if (!p->used || !p->stopped) return;
+    p->stopped = 0;
+    /* If the process was waiting, it will be rescheduled */
+}
+
+static void stop_process(u64 tid, int sig) {
+    struct proc *p = &procs[tid];
+    if (!p->used || p->stopped) return;
+    p->stopped = 1;
+    p->exit_status = (sig & 0x7F) | 0x80;  /* encode stop signal in status */
+    /* Notify parent via SIGCHLD */
+    if (p->parent >= 0 && p->parent < 16 && procs[p->parent].used) {
+        queue_signal((u64)p->parent, SIGCHLD);
+    }
+    /* The process will not be scheduled again until SIGCONT */
+}
+
 static void deliver_signal(u64 tid) {
     struct proc *p = &procs[tid];
     if (!p->used || p->in_sighandler) return;
@@ -313,14 +350,18 @@ static void deliver_signal(u64 tid) {
         case SIGCHLD:
         case SIGURG:
         case SIGWINCH:
-        case SIGCONT:
             return;  /* ignored by default */
+        case SIGCONT:
+            /* Continue if stopped */
+            continue_process(tid);
+            return;
         case SIGSTOP:
         case SIGTSTP:
         case SIGTTIN:
         case SIGTTOU:
-            /* stop signal - not implemented yet, just terminate */
-            break;
+            /* Stop the process */
+            stop_process(tid, sig);
+            return;
         default:
             /* terminate */
             p->exited = 1;
@@ -1245,6 +1286,21 @@ static long do_wait4(u64 tid, struct proc *p, long pid, u64 ustatus, u64 options
     return NOREPLY;
 }
 
+/* Check if sender can signal target (POSIX permission rules) */
+static int can_signal(u64 sender_tid, u64 target_tid) {
+    if (sender_tid == target_tid) return 1;  /* a process can always signal itself */
+    struct proc *sender = &procs[sender_tid];
+    struct proc *target = &procs[target_tid];
+    /* Root (euid == 0) can signal anyone */
+    if (sender->euid == 0) return 1;
+    /* Same effective uid can signal */
+    if (sender->euid == target->euid) return 1;
+    /* Same real uid can signal (for suid programs) */
+    if (sender->uid == target->euid) return 1;
+    if (sender->uid == target->uid) return 1;
+    return 0;
+}
+
 static long do_kill(u64 tid, long pid, long sig) {
     if (sig < 0 || sig > 64) return -EINVAL;
     if (sig == 0) {                                              /* existence check */
@@ -1268,30 +1324,35 @@ static long do_kill(u64 tid, long pid, long sig) {
         }
         return 0;
     }
-    if (sig == 17 || sig == 18 || sig == 19 || sig == 20 || sig == 21 || sig == 22 || sig == 23 || sig == 28)
+    /* SIGKILL and SIGSTOP cannot be caught/blocked/ignored */
+    if (sig == SIGKILL || sig == SIGSTOP) {
+        /* These signals are always allowed if the target exists */
+    } else if (sig == 17 || sig == 18 || sig == 19 || sig == 20 || sig == 21 || sig == 22 || sig == 23 || sig == 28) {
         return 0;                                                /* ignored by default: SIGCHLD, SIGCONT, stops, SIGURG, SIGWINCH */
+    }
 
     if (pid > 0) {                                               /* specific PID */
         u64 t = (u64)pid - 1;
         if (t >= 16 || !procs[t].used) return -ESRCH;
-        /* Permission: sender can signal target if same uid (currently all 0) or sender is root */
+        /* Permission check */
+        if (!can_signal(tid, t)) return -EPERM;
         queue_signal(t, (int)sig);
         return t == tid ? NOREPLY : 0;
     } else if (pid == -1) {                                      /* all processes (except init) */
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && t != tid) queue_signal(t, (int)sig);
+            if (procs[t].used && t != tid && can_signal(tid, t)) queue_signal(t, (int)sig);
         }
         return 0;
     } else if (pid < -1) {                                       /* process group */
         int pgrp = -pid;
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && procs[t].pgrp == pgrp) queue_signal(t, (int)sig);
+            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) queue_signal(t, (int)sig);
         }
         return 0;
     } else {                                                     /* pid == 0: current process group */
         int pgrp = procs[tid].pgrp;
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && procs[t].pgrp == pgrp) queue_signal(t, (int)sig);
+            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) queue_signal(t, (int)sig);
         }
         return 0;
     }
@@ -1388,6 +1449,156 @@ static long do_getpgrp(u64 tid) {
     return (long)procs[tid].pgrp;
 }
 
+/* setsid: create a new session and become session leader */
+static long do_setsid(u64 tid, struct proc *p) {
+    if (p->pgrp == p->session) return -EPERM;  /* already a session leader */
+    p->session = (int)tid + 1;
+    p->pgrp = (int)tid + 1;
+    p->tty_pgrp = 0;  /* lose controlling terminal */
+    return (long)tid + 1;
+}
+
+/* getsid: get session ID */
+static long do_getsid(u64 tid, long pid) {
+    u64 target_tid;
+    if (pid == 0) {
+        target_tid = tid;
+    } else if (pid > 0 && pid <= 16) {
+        target_tid = (u64)pid - 1;
+    } else {
+        return -ESRCH;
+    }
+    if (target_tid >= 16 || !procs[target_tid].used) return -ESRCH;
+    return (long)procs[target_tid].session;
+}
+
+/* tcsetpgrp: set foreground process group on controlling terminal */
+static long do_tcsetpgrp(u64 tid, struct proc *p, long fd, long pgid) {
+    if (fd < 0 || fd >= MAXFD) return -EBADF;
+    int ofd = p->fd[fd];
+    if (ofd < 0 || ofd >= MAXOF) return -EBADF;
+    struct ofile *of = &ofiles[ofd];
+    if (of->kind != OF_CONIN && of->kind != OF_CONOUT) return -ENOTTY;
+    if (pgid <= 0) return -EINVAL;
+    /* Check if the process group exists */
+    int found = 0;
+    for (u64 t = 0; t < 16; t++) {
+        if (procs[t].used && procs[t].pgrp == pgid) { found = 1; break; }
+    }
+    if (!found) return -ESRCH;
+    p->tty_pgrp = pgid;
+    /* Update global foreground_pgrp if this is the controlling tty */
+    if (foreground_pgrp == p->tty_pgrp) {
+        foreground_pgrp = pgid;
+    }
+    return 0;
+}
+
+/* tcgetpgrp: get foreground process group on controlling terminal */
+static long do_tcgetpgrp(u64 tid, struct proc *p, long fd) {
+    if (fd < 0 || fd >= MAXFD) return -EBADF;
+    int ofd = p->fd[fd];
+    if (ofd < 0 || ofd >= MAXOF) return -EBADF;
+    struct ofile *of = &ofiles[ofd];
+    if (of->kind != OF_CONIN && of->kind != OF_CONOUT) return -ENOTTY;
+    if (p->tty_pgrp == 0) return -ENOTTY;  /* no controlling tty */
+    return (long)p->tty_pgrp;
+}
+
+/* ioctl: handle terminal ioctls (TCGETS, TIOCGWINSZ, etc.) */
+static long do_ioctl(u64 tid, struct proc *p, long fd, long request, u64 arg) {
+    if (fd < 0 || fd >= MAXFD) return -EBADF;
+    int ofd = p->fd[fd];
+    if (ofd < 0 || ofd >= MAXOF) return -EBADF;
+    struct ofile *of = &ofiles[ofd];
+    if (of->kind != OF_CONIN && of->kind != OF_CONOUT) return -ENOTTY;
+
+    /* Terminal ioctl request codes (x86_64 Linux) */
+    #define TCGETS       0x5401
+    #define TCSETS       0x5402
+    #define TCSETSW      0x5403
+    #define TCSETSF      0x5404
+    #define TCGETA       0x5405
+    #define TCSETA       0x5406
+    #define TCSETAW      0x5407
+    #define TCSETAF      0x5408
+    #define TCSBRK       0x5409
+    #define TCXONC       0x540A
+    #define TCFLSH       0x540B
+    #define TIOCGWINSZ   0x5413
+    #define TIOCSWINSZ   0x5414
+    #define TIOCGPGRP    0x540F
+    #define TIOCSPGRP    0x5410
+
+    switch (request) {
+    case TCGETS:
+    case TCGETA: {
+        /* Return current terminal settings - we use a minimal termios */
+        struct {
+            u32 c_iflag;    /* input modes */
+            u32 c_oflag;    /* output modes */
+            u32 c_cflag;    /* control modes */
+            u32 c_lflag;    /* local modes */
+            u8 c_cc[32];    /* control chars */
+        } termios;
+        zero(&termios, sizeof(termios));
+        /* Basic cooked mode: ICANON | ECHO | ISIG */
+        termios.c_iflag = 0x2500;  /* ICRNL | IXON | IMAXBEL */
+        termios.c_oflag = 0x5;     /* OPOST | ONLCR */
+        termios.c_cflag = 0x4BF;   /* B38400 | CS8 | CREAD | HUPCL */
+        termios.c_lflag = 0x8A3B;  /* ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN */
+        termios.c_cc[0] = 3;       /* VINTR = Ctrl-C */
+        termios.c_cc[1] = 28;      /* VQUIT = Ctrl-\ */
+        termios.c_cc[2] = 127;     /* VERASE = DEL */
+        termios.c_cc[3] = 21;      /* VKILL = Ctrl-U */
+        termios.c_cc[4] = 4;       /* VEOF = Ctrl-D */
+        termios.c_cc[5] = 0;       /* VTIME */
+        termios.c_cc[6] = 1;       /* VMIN */
+        termios.c_cc[7] = 0;       /* VSWTC */
+        termios.c_cc[8] = 26;      /* VSTART = Ctrl-Q */
+        termios.c_cc[9] = 19;      /* VSTOP = Ctrl-S */
+        termios.c_cc[10] = 18;     /* VSUSP = Ctrl-Z */
+        termios.c_cc[11] = 0;      /* VEOL */
+        termios.c_cc[12] = 0;      /* VREPRINT */
+        termios.c_cc[13] = 0;      /* VDISCARD */
+        termios.c_cc[14] = 0;      /* VWERASE */
+        termios.c_cc[15] = 22;     /* VLNEXT = Ctrl-V */
+        termios.c_cc[16] = 0;      /* VEOL2 */
+        if (copy_out(tid, arg, &termios, sizeof(termios)) < 0) return -EFAULT;
+        return 0;
+    }
+    case TIOCGWINSZ: {
+        /* Return window size */
+        struct {
+            u16 ws_row;
+            u16 ws_col;
+            u16 ws_xpixel;
+            u16 ws_ypixel;
+        } ws;
+        ws.ws_row = 24;
+        ws.ws_col = 80;
+        ws.ws_xpixel = 0;
+        ws.ws_ypixel = 0;
+        if (copy_out(tid, arg, &ws, sizeof(ws)) < 0) return -EFAULT;
+        return 0;
+    }
+    case TIOCGPGRP: {
+        /* Get foreground process group */
+        if (p->tty_pgrp == 0) return -ENOTTY;
+        if (copy_out(tid, arg, &p->tty_pgrp, sizeof(p->tty_pgrp)) < 0) return -EFAULT;
+        return 0;
+    }
+    case TIOCSPGRP: {
+        /* Set foreground process group - same as tcsetpgrp */
+        long pgid;
+        if (copy_in(tid, &pgid, arg, sizeof(pgid)) < 0) return -EFAULT;
+        return do_tcsetpgrp(tid, p, fd, pgid);
+    }
+    default:
+        return -ENOTTY;
+    }
+}
+
 static void log_unimpl(u64 nr) {
     char line[40], *p = line;
     const char *s = "[lx] ENOSYS nr=";
@@ -1464,8 +1675,12 @@ static void handle(u64 tid) {
     case 109: ret = do_setpgid(tid, p, (long)r.a0, (long)r.a1); break;                /* setpgid */
     case 111: ret = do_getpgrp(tid); break;                                         /* getpgrp */
     case 121: ret = (long)procs[tid].pgrp; break;                                   /* getpgid */
-    case 112: case 124: ret = (long)tid + 1; break;                                 /* setsid, getsid */
+    case 112: ret = do_setsid(tid, p); break;                                       /* setsid */
+    case 124: ret = do_getsid(tid, (long)r.a0); break;                              /* getsid */
+    case 118: ret = do_tcsetpgrp(tid, p, (long)r.a0, (long)r.a1); break;            /* tcsetpgrp */
+    case 119: ret = do_tcgetpgrp(tid, p, (long)r.a0); break;                        /* tcgetpgrp */
     case 127: ret = do_rt_sigreturn(tid, p); break;                                   /* rt_sigreturn */
+    case 54:  ret = do_ioctl(tid, p, (long)r.a0, (long)r.a1, r.a2); break;          /* ioctl */
     case 24:  ret = 0; break;                                                        /* sched_yield */
     case 102: case 104: case 107: case 108: ret = 0; break;  /* get[e]uid / get[e]gid */
     case 115: ret = 0; break;                                /* getgroups: none */

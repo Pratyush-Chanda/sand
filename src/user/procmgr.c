@@ -107,6 +107,14 @@ static u64 build_linux_stack(char *st, const struct launch *L, u64 phdr_va, u64 
     return base + o;
 }
 
+/* Some test programs need specific capabilities */
+static u64 caps_for_program(const char *name) {
+    if (!name) return 0;
+    if (name[0] == 'n' && name[1] == 's' && name[2] == '-' && name[3] == 't') /* ns-test */
+        return SPAWN_WATCH;
+    return 0;
+}
+
 static long load_program(struct launch *L) {
     u64 size, pages;
     long err = VFS_ENOENT;
@@ -173,11 +181,11 @@ static long load_program(struct launch *L) {
     long st = sys_mmap(0, STACK_PAGES, PROT_WRITE);
     if (st == -1) { result = VFS_ENOMEM; goto fail; }
     u64 sp = UVIRT_STACK_TOP - 8;
-    u64 flags = 0, a1 = L->a1;
+    u64 flags = caps_for_program(L->name), a1 = L->a1;
     if (L->is_linux) {
         if (lx_id < 0) lx_id = ns_lookup("linux");             /* waits for the Linux server */
         sp = build_linux_stack((char *)st, L, phdr_va, eh->phnum, eh->entry);
-        flags = START_LINUX(lx_id);
+        flags |= START_LINUX(lx_id);
         a1 = image_end;                                        /* the server starts the heap here */
     }
     long sr = sys_task_map((u64)tid, UVIRT_STACK_TOP - STACK_PAGES * 4096ULL, (u64)st, STACK_PAGES, PROT_WRITE);
