@@ -30,11 +30,20 @@ _start:
     mov eax, pd
     or  eax, 7
     mov [pdpt], eax
+    mov eax, pd1
+    or  eax, 7
+    mov [pdpt+8], eax
+    mov eax, pd2
+    or  eax, 7
+    mov [pdpt+16], eax
+    mov eax, pd3
+    or  eax, 7
+    mov [pdpt+24], eax
 
-    ; PD: identity-map 1 GiB with 2 MiB pages
+    ; PD: identity-map 4 GiB with 2 MiB pages (4 PDs = 512 entries each)
     mov edi, pd
     mov eax, 0x83              ; present | writable | PS
-    mov ecx, 512
+    mov ecx, 2048
 .fill:
     mov [edi], eax
     add eax, 0x200000
@@ -186,6 +195,9 @@ section .bss
 alignb 4096
 saved_user_rsp: resq 1
 global pd
+global pd1
+global pd2
+global pd3
 global pml4
 global mb_info_ptr
 mb_info_ptr: resd 1
@@ -193,6 +205,9 @@ alignb 4096
 pml4:  resb 4096
 pdpt:  resb 4096
 pd:    resb 4096
+pd1:   resb 4096
+pd2:   resb 4096
+pd3:   resb 4096
 alignb 16
 global stack_top
 stack_bottom: resb 16384

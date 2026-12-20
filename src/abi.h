@@ -58,12 +58,21 @@ enum {
      * If timeout_ns != 0 and expires, rax = -ETIMEDOUT (-110) instead of blocking. */
     SYS_SEND_TO      = 29,
     SYS_RECV_TO      = 30,
+    SYS_MAP_PHYS     = 31,   /* rdi=phys_addr rsi=va_hint rdx=pages r10=prot -> va / -1 (SPAWN_IO only) */
+    SYS_VIRTIO_BLK_BAR = 32, /* -> rax = BAR address (0 if no device) */
+    SYS_VIRTIO_BLK_LEGACY = 33, /* -> rax = 1 if legacy, 0 if modern */
+    /* SPAWN_BLK only: block device operations */
+    SYS_BLK_READ   = 34,     /* rdi=sector rsi=buf rdx=sectors -> bytes read / -err */
+    SYS_BLK_WRITE  = 35,     /* rdi=sector rsi=buf rdx=sectors -> bytes written / -err */
+    SYS_BLK_FLUSH  = 36,     /* -> 0 / -err */
+    SYS_BLK_IDENTIFY = 37,   /* rdi=buf (struct blk_identify*) -> 0 / -err */
 };
 enum { SPAWN_IO = 1,                   /* grant IOPL=3 (only privileged tasks may ask)   */
        SPAWN_INITRD = 2,               /* may call SYS_INITRD_MAP (the VFS server)        */
        SPAWN_PROCMGR = 4,              /* may call SYS_TASK_* (the process manager)       */
        SPAWN_LINUX = 8,                /* may call SYS_LX_* (the Linux personality server) */
-       SPAWN_WATCH = 16 };             /* may call SYS_WATCH (receive death notifications) */
+       SPAWN_WATCH = 16,               /* may call SYS_WATCH (receive death notifications) */
+       SPAWN_BLK = 32 };               /* may access block devices (the blkdev service)   */
 #define START_LINUX(server_id) (((u64)(server_id) + 1) << 8)   /* SYS_TASK_START flag: run under that server */
 enum { PROT_WRITE = 1 };
 #define GRANT_WRITE (1ULL << 32)       /* in r9 of SYS_SEND: map the pages writable */
@@ -119,11 +128,31 @@ enum { VFS_OPEN = 0x100,     /* a=path_len, grant=path page          -> handle, 
        VFS_UNLINK,           /* a=path_len, grant=path page          -> 0                   */
        VFS_RENAME,           /* a=old_path_len|new_path_len<<16, grant=page with old\0new -> 0 */
        VFS_MKDIR,            /* a=path_len|mode<<16, grant=path page -> 0                   */
-       VFS_RMDIR };          /* a=path_len, grant=path page          -> 0                   */
+       VFS_RMDIR,            /* a=path_len, grant=path page          -> 0                   */
+	       /* mount: a=path_len, b=service task id, grant=path page -> 0 */
+	       VFS_MOUNT };          /* a=path_len, grant=path page          -> 0                   */
 enum { VFS_FILE = 1, VFS_DIR = 2 };
 enum { VFS_ENOENT = -2, VFS_EBADF = -9, VFS_EINVAL = -22, VFS_ENOMEM = -12,
        VFS_EEXIST = -17, VFS_ENOTEMPTY = -39, VFS_EISDIR = -21, VFS_ENOTDIR = -20,
        VFS_EROFS = -30, VFS_EPERM = -1, VFS_ENAMETOOLONG = -36 };
+
+/* block device protocol (blkdev service) */
+enum { BLK_READ = 0x400,        /* a=sector|count<<32, b=0, grant=RW buffer -> bytes read  */
+       BLK_WRITE,               /* a=sector|count<<32, b=0, grant=RW buffer -> bytes written */
+       BLK_FLUSH,               /* a=0, b=0 -> 0 on success */
+       BLK_IDENTIFY };          /* a=0, b=0, grant=RW page -> fills in identify struct */
+enum { BLK_IDENT_CAPACITY = 0,  /* u64: total sectors */
+       BLK_IDENT_BLK_SIZE = 8,  /* u32: block size in bytes */
+       BLK_IDENT_SIZE_MAX = 12, /* u32: max transfer size in sectors */
+       BLK_IDENT_SEG_MAX = 16 }; /* u32: max segments */
+
+/* kernel syscall block identify structure (matches userspace) */
+struct blk_identify {
+    u64 capacity;
+    u32 blk_size;
+    u32 size_max;
+    u32 seg_max;
+};
 
 /* user address space layout */
 #define UVIRT_CODE_BASE 0x40000000ULL  /* ELF images load in [1 GiB, 1.25 GiB)   */

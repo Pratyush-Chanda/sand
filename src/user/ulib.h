@@ -190,6 +190,52 @@ static inline long sys_irq_ack(u64 irq) {
     return ret;
 }
 
+static inline u64 sys_virtio_blk_bar(void) {
+    u64 ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_VIRTIO_BLK_BAR) : "memory");
+    return ret;
+}
+
+static inline u64 sys_virtio_blk_legacy(void) {
+    u64 ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_VIRTIO_BLK_LEGACY) : "memory");
+    return ret;
+}
+
+/* block device syscalls (SPAWN_BLK) */
+static inline long sys_blk_read(u64 sector, void *buf, u32 sectors) {
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_BLK_READ), "D"(sector), "S"(buf), "d"(sectors) : "memory");
+    return ret;
+}
+static inline long sys_blk_write(u64 sector, const void *buf, u32 sectors) {
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_BLK_WRITE), "D"(sector), "S"(buf), "d"(sectors) : "memory");
+    return ret;
+}
+static inline long sys_blk_flush(void) {
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"((u64)SYS_BLK_FLUSH) : "memory");
+    return ret;
+}
+static inline long sys_blk_identify(struct blk_identify *id) {
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_BLK_IDENTIFY), "D"(id) : "memory");
+    return ret;
+}
+
+static inline u64 sys_map_phys(u64 phys, u64 va_hint, u64 pages, u64 prot) {
+    register u64 r10 __asm__("r10") = prot;
+    u64 ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"((u64)SYS_MAP_PHYS), "D"(phys), "S"(va_hint), "d"(pages), "r"(r10)
+                     : "memory");
+    return ret;
+}
+
 /* non-blocking reply: only delivers if dest is in T_RECV waiting for this sender */
 static inline long sys_reply(u64 dest, u64 tag, u64 a, u64 b, u64 va, u64 pages, int writable) {
     register u64 r10 __asm__("r10") = b;

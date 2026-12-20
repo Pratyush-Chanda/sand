@@ -4,7 +4,7 @@ KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
 
-USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch launch-ns linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test
+USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch launch-ns linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test blkdev ext4fs
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))
 
 all: $(OUT)/kernel.elf $(OUT)/initrd.tar
@@ -19,8 +19,17 @@ $(OUT)/boot.o: boot.asm | $(OUT)
 $(OUT)/kernel.o: kernel.c abi.h | $(OUT)
 	gcc $(KFLAGS) -c $< -o $@
 
-$(OUT)/kernel64.elf: $(OUT)/boot.o $(OUT)/kernel.o linker.ld
-	ld -n -z max-page-size=0x1000 -T linker.ld -o $@ $(OUT)/boot.o $(OUT)/kernel.o
+$(OUT)/pci.o: pci.c abi.h | $(OUT)
+	gcc $(KFLAGS) -c $< -o $@
+
+$(OUT)/virtio.o: virtio.c abi.h | $(OUT)
+	gcc $(KFLAGS) -c $< -o $@
+
+$(OUT)/virtio_blk.o: virtio_blk.c abi.h | $(OUT)
+	gcc $(KFLAGS) -c $< -o $@
+
+$(OUT)/kernel64.elf: $(OUT)/boot.o $(OUT)/kernel.o $(OUT)/pci.o $(OUT)/virtio.o $(OUT)/virtio_blk.o linker.ld
+	ld -n -z max-page-size=0x1000 -T linker.ld -o $@ $(OUT)/boot.o $(OUT)/kernel.o $(OUT)/pci.o $(OUT)/virtio.o $(OUT)/virtio_blk.o
 
 $(OUT)/kernel.elf: $(OUT)/kernel64.elf
 	objcopy -O elf32-i386 $< $@
@@ -109,12 +118,18 @@ run-efi: $(OUT)/esp.img
 
 run: all
 	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	  -drive file=disk.img,format=raw,if=none,id=hd0 \
+	  -device virtio-blk-pci,drive=hd0,queue-size=128 \
+	  -nic none \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 
 # interactive: boots to a shell on the serial port (this terminal). Ctrl-A X quits QEMU.
 run-shell: all
 	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar -append interactive \
+	  -drive file=disk.img,format=raw,if=none,id=hd0 \
+	  -device virtio-blk-pci,drive=hd0,queue-size=128 \
+	  -nic none \
 	  -serial mon:stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 

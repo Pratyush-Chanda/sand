@@ -11,7 +11,22 @@ struct waiter { u64 w[2]; long client; int used; };
 static struct entry names[MAX_NAMES];
 static struct waiter waiters[MAX_WAITERS];
 
-static int same(const u64 *a, const u64 *b) { return a[0] == b[0] && a[1] == b[1]; }
+/* Compare two packed names (16 bytes in two u64s). */
+static int same(const u64 a[2], const u64 b[2]) {
+    return a[0] == b[0] && a[1] == b[1];
+}
+
+/* Look up a bound name by its packed form; returns task id or -1. */
+static long lookup_name(const char *name);
+
+/* Look up a bound name by its packed form; returns task id or -1. */
+static long lookup_name(const char *name) {
+    u64 key[2];
+    pack_name(name, key);
+    for (int i = 0; i < MAX_NAMES; i++)
+        if (names[i].used && same(names[i].w, key)) return names[i].id;
+    return -1;
+}
 
 /* Bind a name to a task. A name that is already taken is never given to another task; the
  * task that owns it may register again (that is a no-op). 0 on success, -1 if refused. */
@@ -54,6 +69,23 @@ void _start(u64 flags) {                                          /* flags bit 0
     bind_core("ramfs", sys_spawn("ramfs", SPAWN_WATCH, 0, 0));               /* writable in-memory filesystem */
     bind_core("procmgr", sys_spawn("procmgr", SPAWN_PROCMGR | SPAWN_WATCH, 0, 0));
     bind_core("linux", sys_spawn("linuxsrv", SPAWN_LINUX | SPAWN_WATCH, 0, 0)); /* the Linux personality */
+
+    /* Spawn blkdev with the VirtIO block device BAR address.
+     * blk_bar is non-zero for legacy/transitional devices (I/O port or MMIO base);
+     * it is 0 for pure modern devices that lack a common config capability.
+     * sys_virtio_blk_legacy() is true whenever the device uses the legacy path,
+     * so we spawn blkdev whenever either condition holds. */
+    u64 blk_bar = sys_virtio_blk_bar();
+    if (blk_bar || sys_virtio_blk_legacy()) {
+        /* blkdev needs SPAWN_IO for sys_map_phys and SPAWN_BLK for block access */
+        /* arg1 = 1 for legacy, 0 for modern */
+        u64 is_legacy = sys_virtio_blk_legacy();
+        bind_core("blkdev", sys_spawn("blkdev", SPAWN_IO | SPAWN_BLK | SPAWN_WATCH, blk_bar, is_legacy));
+
+        /* Spawn ext4fs after blkdev is registered */
+        bind_core("ext4fs", sys_spawn("ext4fs", SPAWN_WATCH, 0, 0));
+    }
+
     if (flags & 1) sys_spawn("shell", 0, 0, 0);                   /* interactive: a prompt on the serial port */
     else           sys_spawn("launch", 0, 0, 0);                  /* otherwise: the scripted demo session */
     /* never send to a client unprompted: a name service that blocks on one deadlocks */

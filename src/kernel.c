@@ -70,6 +70,10 @@ extern char stack_top[];
 extern char pd[], pml4[];                           /* boot tables: 1 GiB identity map */
 extern u32 mb_info_ptr;                             /* saved multiboot info pointer */
 
+/* VirtIO block device BAR address (set by virtio_blk_init) */
+u64 virtio_blk_bar = 0;
+int virtio_blk_is_legacy = 0;
+
 /* ---- GDT / TSS -------------------------------------------------------- */
 struct tss {
     u32 r0; u64 rsp0, rsp1, rsp2; u64 r1; u64 ist[7]; u64 r2; u16 r3, iomap;
@@ -136,7 +140,7 @@ static u8 frame_ref[POOL_FRAMES];
 
 static int in_pool(u64 pa) { return pa >= POOL_BASE && pa < POOL_BASE + POOL_FRAMES * 4096ULL; }
 
-static u64 frame_alloc(void) {                       /* zeroed, refcount 1; 0 if out of memory */
+u64 frame_alloc(void) {                       /* zeroed, refcount 1; 0 if out of memory */
     for (int i = 0; i < POOL_FRAMES; i++) {
         if (!frame_ref[i]) {
             frame_ref[i] = 1;
@@ -147,22 +151,87 @@ static u64 frame_alloc(void) {                       /* zeroed, refcount 1; 0 if
     }
     return 0;
 }
-static int frame_get(u64 pa) {                       /* share a frame; 0 if the count is saturated */
+
+/* Allocate n physically contiguous frames (zeroed, refcount 1 each). Returns base PA or 0 on failure. */
+u64 frame_alloc_contiguous(int n) {
+    if (n <= 0 || n > POOL_FRAMES) return 0;
+    for (int i = 0; i <= POOL_FRAMES - n; i++) {
+        int j;
+        for (j = 0; j < n; j++) {
+            if (frame_ref[i + j]) break;
+        }
+        if (j == n) {
+            for (j = 0; j < n; j++) frame_ref[i + j] = 1;
+            u64 pa = POOL_BASE + (u64)i * 4096;
+            memset((void *)pa, 0, n * 4096);
+            return pa;
+        }
+    }
+    return 0;
+}
+
+/* Free n contiguous frames starting at pa. */
+void frame_free_contiguous(u64 pa, int n) {
+    if (!in_pool(pa) || n <= 0) return;
+    int idx = (pa - POOL_BASE) / 4096;
+    if (idx + n > POOL_FRAMES) return;
+    for (int i = 0; i < n; i++) {
+        if (frame_ref[idx + i]) frame_ref[idx + i] = 0;
+    }
+}
+int frame_get(u64 pa) {                       /* share a frame; 0 if the count is saturated */
     if (!in_pool(pa)) return 1;
     u8 *r = &frame_ref[(pa - POOL_BASE) / 4096];
     if (*r == 255) return 0;
     (*r)++;
     return 1;
 }
-static void frame_put(u64 pa) {
+void frame_put(u64 pa) {
     if (!in_pool(pa)) return;
     u8 *r = &frame_ref[(pa - POOL_BASE) / 4096];
     if (*r) (*r)--;
 }
-static u64 frames_in_use(void) {
+u64 frames_in_use(void) {
     u64 n = 0;
     for (int i = 0; i < POOL_FRAMES; i++) if (frame_ref[i]) n++;
     return n;
+}
+
+/* Map a physical region as uncacheable (UC) by modifying boot page tables.
+ * Boot tables use 2 MiB pages. We modify the PDE to set PAT=1, PCD=1, PWT=0. */
+void map_uncached(u64 phys, u64 size) {
+    /* Align to 2 MiB using modulo to avoid bitwise issues */
+    const u64 PAGE_2M = 2ULL * 1024 * 1024;
+    u64 start = phys - (phys % PAGE_2M);
+    u64 end = phys + size;
+    if (end % PAGE_2M) end = end - (end % PAGE_2M) + PAGE_2M;
+
+    kputs("[kernel] map_uncached: phys="); khex(phys); kputs(" start="); khex(start); kputs(" end="); khex(end); kputc('\n');
+
+    /* Boot page tables: PML4[0] -> PDPT[0..3] -> PD/PD1/PD2/PD3 */
+    extern char pml4[];
+    u64 *pml4_ = (u64 *)pml4;
+    u64 *pdpt = (u64 *)(pml4_[0] & ~0xFFFULL);
+
+    for (u64 addr = start; addr < end; addr += PAGE_2M) {
+        int pdpt_idx = (addr >> 30) & 3;  /* 1 GiB per PDPT entry */
+        u64 pdpt_entry = pdpt[pdpt_idx];
+        u64 *pd = (u64 *)(pdpt_entry & ~0xFFFULL);
+        int pd_idx = (addr >> 21) & 511;  /* 2 MiB per PDE */
+        u64 pde = pd[pd_idx];
+        if (pde & 1) {  /* present */
+            /* Clear PAT (bit 12), set PCD (bit 4) and PWT (bit 3) for UC.
+             * PAT=1 would use IA32_PAT entry 1 which defaults to write-through,
+             * not uncacheable, so PCD/PWT must be used with PAT=0. */
+            pd[pd_idx] = (pde & ~0x1018ULL) | 0x0018ULL;  /* PCD|PWT set, PAT clear -> UC */
+            kputs("[kernel] map_uncached: PDE "); khex(addr); kputs(" -> "); khex(pd[pd_idx]); kputc('\n');
+        }
+    }
+    /* Flush TLB and write back/invalidate all caches so the device and CPU
+     * agree on RAM contents after changing the caching type (stale dirty lines
+     * would otherwise make DMA-invisible writes and vice versa). */
+    write_cr3(read_cr3());
+    __asm__ volatile ("wbinvd" ::: "memory");
 }
 
 /* ---- initrd: a ustar tar archive passed as a multiboot module --------- */
@@ -301,6 +370,9 @@ static int aspace_create(struct task *t) {
     if (!pdpt) return -1;
     pml4_[0] = (u64)pdpt | P_PRESENT | P_WRITE | P_USER;
     pdpt[0] = (u64)pd | P_PRESENT | P_WRITE;         /* no U bit: user can't touch 0..1 GiB */
+    /* Map 4th GiB (PDPT[3] -> pd3) for device MMIO access (e.g., VirtIO BAR1 at 0xfebf1000) */
+    extern char pd3[];
+    pdpt[3] = (u64)pd3 | P_PRESENT | P_WRITE;        /* no U bit: kernel-only for MMIO */
     return 0;
 }
 
@@ -435,16 +507,37 @@ static int grant_valid(struct task *me, u64 va, u64 n, int write) {
 
 /* map the sender's pages into the receiver's window; returns pages mapped (0 = none) */
 static u64 map_grant(struct task *from, struct task *to, u64 gva, u64 gn, u64 gw) {
-    if (!gn || !to->w_n) return 0;
+    if (!gn || !to->w_n) {
+        return 0;
+    }
     u64 n = gn < to->w_n ? gn : to->w_n;
     u64 wva = to->w_va;
-    if (!mmap_range_ok(wva, n) || to->mapped_pages + n > MAX_MAP_PAGES) return 0;
-    if (!range_free(to, wva, n)) return 0;
+    if (!mmap_range_ok(wva, n)) {
+        kputs("[map_grant] mmap_range_ok failed wva="); khex(wva); kputs(" n="); kdec(n); kputc('\n');
+        return 0;
+    }
+    if (to->mapped_pages + n > MAX_MAP_PAGES) {
+        kputs("[map_grant] too many pages mapped="); kdec(to->mapped_pages); kputs(" n="); kdec(n); kputc('\n');
+        return 0;
+    }
+    /* Unmap any existing pages at the window address to make room for the grant */
+    unmap_range(to, wva, n);
     for (u64 i = 0; i < n; i++) {
         u64 *src = pte_for(from, gva + i * 4096, 0);
+        if (!src) {
+            kputs("[map_grant] src pte_for failed i="); kdec(i); kputc('\n');
+            unmap_range(to, wva, i); return 0;
+        }
         u64 fr = *src & ~0xFFFULL;
         u64 *dst = pte_for(to, wva + i * 4096, 1);
-        if (!dst || !frame_get(fr)) { unmap_range(to, wva, i); return 0; }
+        if (!dst) {
+            kputs("[map_grant] dst pte_for failed i="); kdec(i); kputc('\n');
+            unmap_range(to, wva, i); return 0;
+        }
+        if (!frame_get(fr)) {
+            kputs("[map_grant] frame_get failed fr="); khex(fr); kputc('\n');
+            unmap_range(to, wva, i); return 0;
+        }
         *dst = fr | P_PRESENT | P_USER | ((gw && (*src & P_WRITE)) ? P_WRITE : 0);
         to->mapped_pages++;
     }
@@ -514,7 +607,7 @@ static int load_elf(struct task *t, const u8 *f, u64 size, u64 *entry) {
 }
 
 /* ---- starting tasks ----------------------------------------------------- */
-#define CAP_MASK (SPAWN_IO | SPAWN_INITRD | SPAWN_PROCMGR | SPAWN_LINUX)
+#define CAP_MASK (SPAWN_IO | SPAWN_INITRD | SPAWN_PROCMGR | SPAWN_LINUX | SPAWN_BLK)
 
 static void task_launch(struct task *t, int id, u64 entry, u64 rsp, u64 a0, u64 a1,
                         u64 flags, int priv) {
@@ -632,8 +725,50 @@ static void deliver_lx(struct task *srv) {
 /* interrupts delivered to userspace drivers: irq number -> owning task id + 1 */
 static int irq_owner[16];
 
-static void pic_mask(int irq)   { if (irq < 8) outb(0x21, inb(0x21) | (u8)(1 << irq)); }
-static void pic_unmask(int irq) { if (irq < 8) outb(0x21, inb(0x21) & (u8)~(1 << irq)); }
+/* VirtIO block device legacy ISR port (for IRQ acknowledgment) */
+static u16 virtio_blk_isr_port = 0;
+/* VirtIO block device modern ISR base (for hybrid/modern devices) */
+static u64 virtio_blk_modern_isr_base = 0;
+
+void virtio_blk_set_isr_port(u16 port) {
+    virtio_blk_isr_port = port;
+}
+
+void virtio_blk_set_modern_isr_base(u64 base) {
+    virtio_blk_modern_isr_base = base;
+}
+
+/* Acknowledge VirtIO block interrupt.
+ * For hybrid devices (transitional with legacy queue setup + modern notify/ISR), use modern ISR.
+ * Legacy ISR is used for pure legacy devices. */
+static inline void virtio_blk_ack_interrupt(void) {
+    if (virtio_blk_modern_isr_base) {
+        /* Modern ISR: read 32-bit register to acknowledge (hybrid transitional and pure modern devices) */
+        u32 isr = *(volatile u32 *)virtio_blk_modern_isr_base;
+        kputs("[kernel] virtio_blk_ack_interrupt: modern ISR base="); khex(virtio_blk_modern_isr_base); kputs(" isr="); khex(isr); kputc('\n');
+    } else if (virtio_blk_is_legacy && virtio_blk_isr_port) {
+        /* Legacy ISR: read 8-bit port to acknowledge (pure legacy devices) */
+        u8 isr = inb(virtio_blk_isr_port);
+        kputs("[kernel] virtio_blk_ack_interrupt: legacy ISR port="); khex(virtio_blk_isr_port); kputs(" isr="); khex(isr); kputc('\n');
+    }
+}
+
+static void pic_mask(int irq) {
+    if (irq < 8) {
+        outb(0x21, inb(0x21) | (u8)(1 << irq));
+    } else if (irq < 16) {
+        outb(0xA1, inb(0xA1) | (u8)(1 << (irq - 8)));
+    }
+}
+static void pic_unmask(int irq) {
+    if (irq < 8) {
+        outb(0x21, inb(0x21) & (u8)~(1 << irq));
+    } else if (irq < 16) {
+        outb(0xA1, inb(0xA1) & (u8)~(1 << (irq - 8)));
+        /* Slave PIC interrupts cascade through master IRQ 2 */
+        outb(0x21, inb(0x21) & (u8)~(1 << 2));
+    }
+}
 
 static void deliver_irq(struct task *t) {
     int irq = __builtin_ctz(t->irq_pending);
@@ -728,9 +863,10 @@ static void schedule(void) {                         /* round-robin; may pick cu
     for (;;) {
         for (int i = 1; i <= MAX_TASKS; i++) {
             int t = (cur + i) % MAX_TASKS;
-            if (tasks[t].state == T_READY) { cur = t; slice = 0; return; }
+            if (tasks[t].state == T_READY) { cur = t; slice = 0; kputs("[sched] run "); kputs_name(tasks[t].name, 32); kputs(" id "); kputc((char)('0' + t / 10 % 10)); kputc((char)('0' + t % 10)); kputs("\n"); return; }
         }
         if (have_irq_owner() || have_timers()) {   /* nothing to run: wait for an interrupt */
+            kputs("[sched] idle: sti hlt cli\n");
             if (read_cr3() != (u64)pml4) { write_cr3((u64)pml4); reap(); }   /* free dead tasks meanwhile */
             __asm__ volatile("sti; hlt; cli");       /* sti takes effect after the next instruction: no lost wakeup */
             continue;
@@ -846,6 +982,7 @@ static void sys_send(struct task *me, struct regs *f) {
         me->state = T_SEND;
         me->dest = dest; me->tag = tag; me->a = a; me->b = b;
         me->g_va = gva; me->g_n = gn; me->g_write = gw;
+        kputs("[send] "); kputs_name(me->name, 32); kputs(" -> T_SEND to "); kdec(dest); kputs(" tag "); kdec(tag); kputs("\n");
         schedule();
     }
 }
@@ -869,6 +1006,7 @@ static void sys_recv(struct task *me, struct regs *f) {
         }
     }
     me->state = T_RECV;
+    kputs("[recv] "); kputs_name(me->name, 32); kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
     schedule();
 }
 
@@ -950,6 +1088,7 @@ static void sys_recv_to(struct task *me, struct regs *f) {
         me->timer_pending = 0;
     }
     me->state = T_RECV;
+    kputs("[recv] "); kputs_name(me->name, 32); kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
     schedule();
 }
 
@@ -1218,9 +1357,10 @@ static void sys_timer_set(struct task *me, struct regs *f) {
 
 static void sys_irq_register(struct task *me, struct regs *f) {
     me->r.rax = (u64)-1;
-    if (!(me->caps & SPAWN_IO) || f->rdi != 4 || irq_owner[4]) return;   /* only COM1, one owner */
-    irq_owner[4] = cur + 1;
-    pic_unmask(4);
+    u32 irq = (u32)f->rdi;
+    if (!(me->caps & SPAWN_IO) || irq >= 16 || irq_owner[irq]) return;
+    irq_owner[irq] = cur + 1;
+    pic_unmask((int)irq);
     me->r.rax = 0;
 }
 
@@ -1229,6 +1369,79 @@ static void sys_irq_ack(struct task *me, struct regs *f) {
     if (f->rdi >= 16 || irq_owner[f->rdi] != cur + 1) return;
     pic_unmask((int)f->rdi);
     me->r.rax = 0;
+}
+
+/* map physical device memory into caller's virtual address space (SPAWN_IO only) */
+static void sys_map_phys(struct task *me, struct regs *f) {
+    u64 phys = f->rdi;
+    u64 va_hint = f->rsi;
+    u64 n = f->rdx;
+    u64 prot = f->r10;
+    me->r.rax = (u64)-1;
+    if (!(me->caps & SPAWN_IO)) return;                  /* only device drivers */
+    if (!n || n > MAX_CALL_PAGES || me->mapped_pages + n > MAX_MAP_PAGES) return;
+    if (!mmap_range_ok(va_hint, n)) va_hint = 0;         /* ignore bad hints */
+    u64 va = va_hint ? va_hint : find_free(me, n);
+    if (!va) return;
+    for (u64 i = 0; i < n; i++) {
+        u64 *pte = pte_for(me, va + i * 4096, 1);
+        if (!pte) { unmap_range(me, va, i); return; }
+        *pte = (phys + i * 4096) | P_PRESENT | P_USER | ((prot & PROT_WRITE) ? P_WRITE : 0);
+        me->mapped_pages++;
+    }
+    me->r.rax = va;
+}
+
+/* block device I/O syscalls (SPAWN_BLK only) */
+extern int virtio_blk_read(u64 sector, void *buf, u32 sectors);
+extern int virtio_blk_write(u64 sector, const void *buf, u32 sectors);
+extern int virtio_blk_flush(void);
+extern int virtio_blk_identify(u64 *capacity, u32 *blk_size);
+
+static void sys_blk_io(struct task *me, struct regs *f) {
+    u64 syscall = f->rax;  /* original syscall number */
+    me->r.rax = (u64)-1;   /* default: error */
+
+    if (syscall == SYS_BLK_READ) {
+        u64 sector = f->rdi;
+        void *buf = (void *)f->rsi;
+        u32 sectors = (u32)f->rdx;
+        u64 buf_phys = user_translate(me, (u64)buf);
+        if (!buf_phys) {
+            me->r.rax = (u64)-14;  /* EFAULT */
+        } else {
+            int ret = virtio_blk_read(sector, (void *)buf_phys, sectors);
+            me->r.rax = ret >= 0 ? (u64)ret * 512 : (u64)-5;  /* EIO */
+        }
+    } else if (syscall == SYS_BLK_WRITE) {
+        u64 sector = f->rdi;
+        const void *buf = (const void *)f->rsi;
+        u32 sectors = (u32)f->rdx;
+        u64 buf_phys = user_translate(me, (u64)buf);
+        if (!buf_phys) {
+            me->r.rax = (u64)-14;  /* EFAULT */
+        } else {
+            int ret = virtio_blk_write(sector, (const void *)buf_phys, sectors);
+            me->r.rax = ret >= 0 ? (u64)ret * 512 : (u64)-5;  /* EIO */
+        }
+    } else if (syscall == SYS_BLK_FLUSH) {
+        int ret = virtio_blk_flush();
+        me->r.rax = ret == 0 ? 0 : (u64)-5;  /* EIO */
+    } else if (syscall == SYS_BLK_IDENTIFY) {
+        struct blk_identify *id = (struct blk_identify *)f->rdi;
+        u64 capacity;
+        u32 blk_size;
+        int ret = virtio_blk_identify(&capacity, &blk_size);
+        if (ret == 0) {
+            id->capacity = capacity;
+            id->blk_size = blk_size;
+            id->size_max = 0;  /* TODO: get from config */
+            id->seg_max = 0;   /* TODO: get from config */
+            me->r.rax = 0;
+        } else {
+            me->r.rax = (u64)-5;  /* EIO */
+        }
+    }
 }
 
 /* copy a Linux task's user memory into a new address space: writable pages are copied, read-only ones shared */
@@ -1343,6 +1556,7 @@ static void lx_forward(struct task *me) {
 static struct regs *trap_dispatch(struct regs *f) {
     if (f->vec >= 0x20 && f->vec < 0x30) {           /* a hardware interrupt */
         int irq = (int)f->vec - 0x20;
+        if (irq != 0) { kputs("[kernel] IRQ "); kdec(irq); kputs(" fired\n"); }
         int from_user = (f->cs & 3) == 3;
         if (from_user) tasks[cur].r = *f;            /* the interrupted program resumes from this copy */
         if (irq == 0) timer_tick();
@@ -1351,6 +1565,16 @@ static struct regs *trap_dispatch(struct regs *f) {
             struct task *o = &tasks[irq_owner[4] - 1];
             o->irq_pending |= 1u << 4;
             if (o->state == T_RECV && o->recv_from >= MAX_TASKS) deliver_irq(o);
+        }
+        if (irq == 11) {                             /* VirtIO block: ack interrupt at device */
+            virtio_blk_ack_interrupt();
+            if (irq_owner[11]) {
+                kputs("[kernel] IRQ 11 delivered to "); kputs_name(tasks[irq_owner[11] - 1].name, 32); kputs("\n");
+                struct task *o = &tasks[irq_owner[11] - 1];
+                o->irq_pending |= 1u << 11;
+                pic_mask(11);                         /* level-triggered: stay quiet until acked */
+                if (o->state == T_RECV && o->recv_from >= MAX_TASKS) deliver_irq(o);
+            }
         }
         if (irq >= 8) outb(0xA0, 0x20);
         outb(0x20, 0x20);                            /* end of interrupt */
@@ -1422,7 +1646,17 @@ static struct regs *trap_dispatch(struct regs *f) {
         case SYS_TIMER_SET:    sys_timer_set(me, f); break;
         case SYS_IRQ_REGISTER: sys_irq_register(me, f); break;
         case SYS_IRQ_ACK:      sys_irq_ack(me, f); break;
-        case SYS_REPLY:        sys_reply(me, f); break;
+        case SYS_MAP_PHYS:            sys_map_phys(me, f); break;
+        case SYS_VIRTIO_BLK_BAR:      me->r.rax = virtio_blk_bar; break;
+        case SYS_VIRTIO_BLK_LEGACY:   me->r.rax = virtio_blk_is_legacy; break;
+        case SYS_BLK_READ:
+        case SYS_BLK_WRITE:
+        case SYS_BLK_FLUSH:
+        case SYS_BLK_IDENTIFY:
+            if (!(me->caps & SPAWN_BLK)) { me->r.rax = (u64)-1; break; }
+            sys_blk_io(me, f);
+            break;
+        case SYS_REPLY:               sys_reply(me, f); break;
         case SYS_SEND_TO:      sys_send_to(me, f); break;
         case SYS_RECV_TO:      sys_recv_to(me, f); break;
         case SYS_EXIT:   task_die(cur); schedule(); break;
@@ -1461,6 +1695,9 @@ struct regs *trap_handler(struct regs *f) {
     return next;
 }
 
+extern void pci_init(void);
+extern int virtio_blk_init(void);
+
 void kmain(void) {
     serial_init();
     outb(0x20, 0x11); outb(0xA0, 0x11);              /* remap the PICs to vectors 0x20..0x2F ... */
@@ -1473,6 +1710,13 @@ void kmain(void) {
     initrd_init();
     gdt_init();
     idt_init();
+    pci_init();
+    virtio_blk_init();
+    kputs("[kernel] Unmasking IRQ 11\n");
+    pic_unmask(11);                                 /* unmask VirtIO block IRQ on slave PIC */
+    u8 m1 = inb(0x21);
+    u8 m2 = inb(0xA1);
+    kputs("[kernel] PIC masks after unmask: master="); khex(m1); kputs(" slave="); khex(m2); kputc('\n');
     {                                                /* turn on SSE (libc code uses it freely) */
         u64 cr0, cr4;
         __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
