@@ -652,6 +652,7 @@ static long lookup(const char *abs, struct node *n) {
         return 0;
     }
     int use_ramfs = fs_for_path(abs);
+    n->fs = use_ramfs;                       /* set even when vfs_stat fails (ENOENT) */
     u64 tm = 0;
     long r = use_ramfs ? vfs_stat(ramfs, abs, &tm) : vfs_stat(vfs, abs, &tm);
     if (r < 0) return r;                                          /* VFS error numbers match Linux's */
@@ -659,7 +660,6 @@ static long lookup(const char *abs, struct node *n) {
     n->mode = (u32)(tm >> 8) & 07777;
     if ((tm >> 24) & 0xFFFFFFFFULL) n->mtime = (tm >> 24) & 0xFFFFFFFFULL;     /* files carry their own time */
     n->size = (u64)r;
-    n->fs = use_ramfs;
     return 0;
 }
 
@@ -698,7 +698,7 @@ static long do_openat(struct proc *p, u64 tid, long dirfd, u64 upath, u64 flags)
     if (oi < 0) return -ENFILE;
     struct ofile *o = &ofiles[oi];
     o->vh = -1;
-    o->size = n.size; o->mode = n.mode; o->ino = n.ino; o->mtime = n.mtime;
+    o->size = n.size; o->mode = n.mode; o->ino = n.ino; o->mtime = n.mtime; o->fs = n.fs;
     mem_copy(o->path, abs, slen(abs) + 1);
     if (n.type == N_CHR) {
         o->kind = n.dev == 1 ? OF_NULL : n.dev == 2 ? OF_ZERO : OF_CONOUT;
