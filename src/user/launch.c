@@ -200,6 +200,7 @@ void _start(u64 has_blk) {                                        /* bit 0: a bl
 
     run_linux("hello-raw");                                       /* a Linux program, no libc */
     run_linux("hello-musl");                                      /* a real musl-libc program */
+    run_linux("syscall-nr-test");                                 /* Linux syscall dispatch numbers */
     run_linux("proc-test");                                       /* fork, wait, pipes, execve, kill */
     run_linux("toybox echo hello from toybox");
     run_linux("toybox uname -a");

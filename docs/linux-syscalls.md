@@ -14,7 +14,7 @@ it does not implement, which is the work queue for new programs.
 | File information | `stat`, `fstat`, `lstat`, `newfstatat`, `readlink`, `readlinkat`, `access`, `faccessat`, `statfs` | from the VFS (type, size, permission bits); no symlinks, so `readlink` is `EINVAL`; all times are 0 |
 | Directories | `getdents64`, `getcwd` | `.` and `..` are added; `chdir` also works |
 | Changing files | `unlinkat`, `rmdir`, `rename`, `mkdirat`, `truncate`, `ftruncate`, `utimensat`, `copy_file_range` | ramfs paths (/tmp, /var, /home, /root) are writable; initrd paths fail with `EROFS` |
-| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console, which filters control characters out of program output (they are printed as `?`); `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` is always `ENOTTY` |
+| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console, which filters control characters out of program output (they are printed as `?`); `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` (nr 16) handles `TIOCGWINSZ`/`TIOCGPGRP`/`TIOCSPGRP`, other requests are `ENOTTY` |
 
 ### Processes (added after the first 44)
 | Syscalls | How |
@@ -27,6 +27,8 @@ it does not implement, which is the work queue for new programs.
 | `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn` | full POSIX signal handling: signal dispositions, blocked mask, signal frame setup on user stack, handler invocation |
 | `setpgid`, `getpgid`, `getpgrp`, `setsid`, `getsid` | process group tracking; `kill` with negative PID targets process group; Ctrl-C sends `SIGINT` to all processes |
 | `getppid`, `sched_yield`, `dup3` | simple versions |
+
+**Syscall numbers:** `linux-tests/syscall-nr-test.c` (a musl program, 13 checks): `ioctl`=16, `rt_sigreturn`=15, `rename`=82, `unlink`=87, `chmod`=90 (`-EROFS`), `mkdirat`=258, `mknodat`=259 (`-EROFS`), `fchownat`=260 (`-EROFS`), `unlinkat`=263, `renameat`=264 all dispatch to their intended handlers; 54, 118, 119 and 127 return `-ENOSYS`. All 13 checks pass on BIOS/QEMU; the dispatch table is asserted statically by `src/tools/check-syscall-nrs.sh` (`make check-syscall-nrs`).
 
 ### Time
 | Syscalls | How |
@@ -63,7 +65,7 @@ whoami, ...) were run on this OS and on the host against identical files: 57 giv
 |------|------|-------|
 | Signals | `SIGPIPE` generation on broken pipe, `alarm`/`setitimer`, job control (stop signals, `tcsetpgrp`) | `SIGPIPE` on write to pipe with no readers; timer signals |
 | Threads | `clone` with `CLONE_THREAD`, `futex` | kernel support for several tasks sharing one address space |
-| Terminal | `ioctl` TCGETS/TIOCGWINSZ, raw mode, proper foreground process group tracking | serial line input works (cooked mode only); a real tty layer later |
+| Terminal | `ioctl` TCGETS and raw mode; `tcsetpgrp`/`tcgetpgrp` only reachable via `ioctl` TIOCSPGRP/TIOCGPGRP (standalone syscalls 118/119 removed) | serial line input works (cooked mode only); a real tty layer later |
 | Writable filesystem | disk-backed filesystems (ext4, FAT32, squashfs) | block device drivers; new servers |
 | Memory | file-backed `mmap`, real `mprotect` | VFS integration; a kernel call |
 | Everything else | sockets, `poll`/`select`/`epoll`, `getrandom`, threads (`clone` with `CLONE_THREAD`), futexes | later |

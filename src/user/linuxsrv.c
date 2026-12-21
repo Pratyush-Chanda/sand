@@ -95,7 +95,6 @@ static long do_getpgrp(u64 tid);
 static long do_setsid(u64 tid, struct proc *p);
 static long do_getsid(u64 tid, long pid);
 static long do_tcsetpgrp(u64 tid, struct proc *p, long fd, long pgid);
-static long do_tcgetpgrp(u64 tid, struct proc *p, long fd);
 static long do_ioctl(u64 tid, struct proc *p, long fd, long request, u64 arg);
 static struct ofile ofiles[MAXOF];
 static struct proc procs[16];
@@ -1494,17 +1493,6 @@ static long do_tcsetpgrp(u64 tid, struct proc *p, long fd, long pgid) {
     return 0;
 }
 
-/* tcgetpgrp: get foreground process group on controlling terminal */
-static long do_tcgetpgrp(u64 tid, struct proc *p, long fd) {
-    if (fd < 0 || fd >= MAXFD) return -EBADF;
-    int ofd = p->fd[fd];
-    if (ofd < 0 || ofd >= MAXOF) return -EBADF;
-    struct ofile *of = &ofiles[ofd];
-    if (of->kind != OF_CONIN && of->kind != OF_CONOUT) return -ENOTTY;
-    if (p->tty_pgrp == 0) return -ENOTTY;  /* no controlling tty */
-    return (long)p->tty_pgrp;
-}
-
 /* ioctl: handle terminal ioctls (TCGETS, TIOCGWINSZ, etc.) */
 static long do_ioctl(u64 tid, struct proc *p, long fd, long request, u64 arg) {
     if (fd < 0 || fd >= MAXFD) return -EBADF;
@@ -1643,16 +1631,19 @@ static void handle(u64 tid) {
     /* file mutation operations - route to ramfs for writable paths */
     case 76:   ret = do_truncate_path(tid, p, AT_FDCWD, r.a0, r.a1); break;           /* truncate */
     case 77:   ret = do_ftruncate(tid, p, (long)r.a0, r.a1); break;                   /* ftruncate */
-    case 82:   ret = do_unlinkat(tid, p, AT_FDCWD, r.a0, 0); break;                   /* unlink */
+    case 82:   ret = do_renameat(tid, p, AT_FDCWD, r.a0, AT_FDCWD, r.a1); break;       /* rename */
     case 83:   ret = do_mkdirat(tid, p, AT_FDCWD, r.a0, r.a1); break;                 /* mkdir */
     case 84:   ret = do_rmdir(tid, p, AT_FDCWD, r.a0); break;                         /* rmdir */
-    case 90:   ret = do_renameat(tid, p, AT_FDCWD, r.a0, AT_FDCWD, r.a1); break;       /* rename */
-    case 259:  ret = do_unlinkat(tid, p, (long)r.a0, r.a1, r.a2); break;              /* unlinkat */
-    case 260:  ret = do_renameat(tid, p, (long)r.a0, r.a1, (long)r.a2, r.a3); break;   /* renameat */
-    case 263:  ret = do_mkdirat(tid, p, (long)r.a0, r.a1, r.a2); break;               /* mkdirat */
+    case 87:   ret = do_unlinkat(tid, p, AT_FDCWD, r.a0, 0); break;                   /* unlink */
+    case 90:   ret = -EROFS; break;                                                    /* chmod */
+    case 258:  ret = do_mkdirat(tid, p, (long)r.a0, r.a1, r.a2); break;               /* mkdirat */
+    case 259:  ret = -EROFS; break;                                                    /* mknodat */
+    case 260:  ret = -EROFS; break;                                                    /* fchownat */
+    case 263:  ret = do_unlinkat(tid, p, (long)r.a0, r.a1, r.a2); break;               /* unlinkat */
+    case 264:  ret = do_renameat(tid, p, (long)r.a0, r.a1, (long)r.a2, r.a3); break;   /* renameat */
     /* the filesystem is read-only for other mutation ops */
-    case 85: case 86: case 87: case 88: case 91: case 92: case 93: case 94:
-    case 133: case 258: case 264: case 265: case 266: case 268: case 280: case 316: case 326:
+    case 85: case 86: case 88: case 91: case 92: case 93: case 94:
+    case 133: case 265: case 266: case 268: case 280: case 316: case 326:
               ret = -EROFS; break;
     /* memory */
     case 9:   ret = do_mmap(p, tid, r.a0, r.a1, r.a2, r.a3); break;
@@ -1662,7 +1653,8 @@ static void handle(u64 tid) {
     /* process and system */
     case 13:  ret = do_rt_sigaction(tid, p, (long)r.a0, r.a1, r.a2, r.a3); break;   /* rt_sigaction */
     case 14:  ret = do_rt_sigprocmask(tid, p, (long)r.a0, r.a1, r.a2, r.a3); break; /* rt_sigprocmask */
-    case 16:  ret = -ENOTTY; break;                          /* ioctl: nothing is a terminal yet */
+    case 15:  ret = do_rt_sigreturn(tid, p); break;                                   /* rt_sigreturn */
+    case 16:  ret = do_ioctl(tid, p, (long)r.a0, (long)r.a1, r.a2); break;            /* ioctl */
     case 39: case 186: case 218: ret = (long)tid + 1; break; /* getpid, gettid, set_tid_address */
     case 110: ret = p->parent >= 0 ? (long)p->parent + 1 : 1; break;   /* getppid */
     case 22:  ret = do_pipe(tid, p, r.a0, 0); break;
@@ -1677,10 +1669,6 @@ static void handle(u64 tid) {
     case 121: ret = (long)procs[tid].pgrp; break;                                   /* getpgid */
     case 112: ret = do_setsid(tid, p); break;                                       /* setsid */
     case 124: ret = do_getsid(tid, (long)r.a0); break;                              /* getsid */
-    case 118: ret = do_tcsetpgrp(tid, p, (long)r.a0, (long)r.a1); break;            /* tcsetpgrp */
-    case 119: ret = do_tcgetpgrp(tid, p, (long)r.a0); break;                        /* tcgetpgrp */
-    case 127: ret = do_rt_sigreturn(tid, p); break;                                   /* rt_sigreturn */
-    case 54:  ret = do_ioctl(tid, p, (long)r.a0, (long)r.a1, r.a2); break;          /* ioctl */
     case 24:  ret = 0; break;                                                        /* sched_yield */
     case 102: case 104: case 107: case 108: ret = 0; break;  /* get[e]uid / get[e]gid */
     case 115: ret = 0; break;                                /* getgroups: none */

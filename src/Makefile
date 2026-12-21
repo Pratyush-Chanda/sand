@@ -53,7 +53,7 @@ $(USER_ELFS): $(OUT)/bin/%: $(OUT)/bin/%.o user/user.ld
 LINUX_TESTS = hello-raw
 MUSL_GCC := $(shell command -v musl-gcc)
 ifneq ($(MUSL_GCC),)
-LINUX_TESTS += hello-musl proc-test spin
+LINUX_TESTS += hello-musl proc-test spin syscall-nr-test
 endif
 LINUX_ELFS = $(addprefix $(OUT)/linux/,$(LINUX_TESTS))
 LINUX_BIN  = $(wildcard linux-bin/*)          # extra Linux programs, e.g. from tools/build-toybox.sh
@@ -64,7 +64,7 @@ $(OUT)/linux/hello-raw.o: linux-tests/hello-raw.c | $(OUT)/linux
 	gcc $(KFLAGS) -c $< -o $@
 $(OUT)/linux/hello-raw: $(OUT)/linux/hello-raw.o user/user.ld
 	ld -n -z max-page-size=0x1000 -T user/user.ld -o $@ $<
-$(addprefix $(OUT)/linux/,hello-musl proc-test spin): $(OUT)/linux/%: linux-tests/%.c | $(OUT)/linux
+$(addprefix $(OUT)/linux/,hello-musl proc-test spin syscall-nr-test): $(OUT)/linux/%: linux-tests/%.c | $(OUT)/linux
 	$(MUSL_GCC) -static -O2 -Wl,-Ttext-segment=0x40000000 -Wl,-z,max-page-size=4096 $< -o $@
 
 # ---- broken ELF images for the S13 regression test (built here, never committed) ----
@@ -198,5 +198,9 @@ check-fs: all
 	  echo "FAIL: the filesystem test did not pass:"; grep '\[fs\]' $(OUT)/fs-check.log || true; exit 1; }
 	@grep -q '\[fs\] .* FAIL' $(OUT)/fs-check.log && { echo "FAIL: a filesystem check failed"; exit 1; } || true
 	@echo "PASS: filesystem tests completed (frames leaked: $$(grep 'frames leaked' $(OUT)/fs-check.log | sed 's/.*leaked: //'))"
+
+# ---- syscall-number regression: static check of the dispatch table (no QEMU) ----
+check-syscall-nrs:
+	@bash tools/check-syscall-nrs.sh
 
 .PRECIOUS: $(OUT)/bin/%.o
