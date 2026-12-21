@@ -808,13 +808,18 @@ static void timer_tick(void) {
         if (!t->timer_deadline || ticks < t->timer_deadline) continue;
         t->timer_deadline = 0;
         if (t->state == T_DEAD || t->state == T_FREE) continue;
-        t->timer_pending = 1;
         if (t->state == T_RECV && t->recv_from >= MAX_TASKS) {
+            /* blocked in recv(any): deliver the timer message immediately */
             deliver_timer(t);
         } else if (t->state == T_SEND || (t->state == T_RECV && t->recv_from < MAX_TASKS)) {
-            /* Task blocked in send/recv with timeout: fail with ETIMEDOUT (-110) */
+            /* Task blocked in send/recv with timeout: fail with ETIMEDOUT (-110).
+             * Do NOT set timer_pending: no timer message is delivered, so leaving
+             * it set would cause a stale timer on the next recv(any). */
             t->r.rax = (u64)-110;
             t->state = T_READY;
+        } else {
+            /* running (or otherwise not blocked): mark pending, deliver on next recv(any) */
+            t->timer_pending = 1;
         }
     }
 }
