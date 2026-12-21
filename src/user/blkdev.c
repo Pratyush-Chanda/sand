@@ -107,6 +107,9 @@ void _start(u64 arg0, u64 arg1) {
                 break;
         }
 
-        sys_reply_simple(m.from, MSG_REPLY, reply_a, reply_b);
+        /* Use blocking sys_send (not non-blocking sys_reply_simple) so the reply
+         * isn't dropped if the client hasn't re-entered T_RECV yet.  The client
+         * is guaranteed to be waiting for this reply since it sent us the request. */
+        sys_send(m.from, MSG_REPLY, reply_a, reply_b);
     }
 }

@@ -28,7 +28,7 @@
 #define I_MODE        0
 #define I_SIZE        4
 #define I_BLOCKS      28
-#define I_FLAGS       92
+#define I_FLAGS       32   /* i_flags is at offset 32 in struct ext4_inode */
 #define I_BLOCK       40
 #define I_EXTENT_HDR  40
 
@@ -77,7 +77,7 @@
  * (T_RECV from anyone), so the resend is a rendezvous and the following
  * recv_to catches the reply.  Re-reading a block is idempotent and re-writing
  * the same block or flushing again is harmless, so retrying is safe. */
-#define BLK_REQ_TIMEOUT_NS 5000000000ULL   /* 5 seconds */
+#define BLK_REQ_TIMEOUT_NS 1000000000ULL   /* 1 second */
 #define BLK_REQ_RETRIES    3
 
 /* ---- global state -------------------------------------------------------- */
@@ -125,7 +125,11 @@ static long blk_request(u64 tag, u64 sector, u32 sectors,
             return VFS_EIO;
         long ret = sys_recv_to(&m, blkdev, 0, 0, BLK_REQ_TIMEOUT_NS);
         if (ret >= 0) {                      /* reply delivered */
-            int ok = (tag == BLK_FLUSH) ? (m.a == 0) : (m.a > 0);
+            /* blkdev returns a signed long as m.a: positive = bytes transferred,
+             * 0 = flush ok, negative = error.  Interpret as signed so EINVAL/EIO
+             * (huge when read as u64) are detected as failures, not success. */
+            long r = (long)m.a;
+            int ok = (tag == BLK_FLUSH) ? (r == 0) : (r > 0);
             if (tag == BLK_READ && rbuf && ok)
                 memcpy(rbuf, (void *)cache_va, block_size);
             return ok ? VFS_OK : VFS_EIO;
@@ -186,9 +190,9 @@ static long read_inode(u32 ino, void *inode_buf) {
     long ret = read_bgdt(group, bgdt);
     if (ret != VFS_OK) return ret;
 
-    /* bg_inode_table is at offset 8 in the descriptor, 32 bytes per descriptor */
-    u64 inode_table = rd64(bgdt + 8 + group * 32);
-    u64 inode_block = inode_table + (u64)(index * inode_size) / block_size;
+    /* bg_inode_table is a u32 at offset 8 in the 32-byte group descriptor */
+    u32 inode_table = rd32(bgdt + 8 + group * 32);
+    u64 inode_block = (u64)inode_table + (u64)(index * inode_size) / block_size;
     u32 inode_offset = (index * inode_size) % block_size;
 
     u8 block_buf[4096];
@@ -503,9 +507,19 @@ void _start(u64 arg0, u64 arg1) {
     ns_register("ext4fs");
     sys_watch();                                     /* hear about clients that die */
 
+    /* Receive window: grants from clients (e.g. path pages from VFS) are
+     * mapped here.  Must be set before sys_recv_win so map_grant() can map
+     * sender pages into ext4fs's address space.  Without a window, m.map_va
+     * would be 0 and any granted data would be unreachable. */
+    u64 window = (u64)sys_mmap(0, 1, PROT_WRITE);
+    if (!window) {
+        if (console > 0) print16(console, "[ext4fs] window mmap failed\n");
+        sys_exit();
+    }
+
     for (;;) {
         struct msg m;
-        sys_recv(&m);
+        sys_recv_win(&m, window, 1);
 
         long result = VFS_EINVAL;
         u64 extra = 0;
@@ -515,7 +529,10 @@ void _start(u64 arg0, u64 arg1) {
             result = do_open(m.map_va, m.a, &extra);
             break;
         case VFS_READ:
-            result = do_read(m.a & 0xFFFFFFFFULL, m.a >> 16, m.b, (void *)m.map_va);
+            /* VFS packs handle in low 16 bits and len in bits 16..31 (see vfs.c do_read);
+             * extracting the full 32 bits as the handle would pass handle|len<<16 to
+             * read_inode and fail with EINVAL. */
+            result = do_read(m.a & 0xFFFF, m.a >> 16, m.b, (void *)m.map_va);
             break;
         case VFS_STAT:
             result = do_stat(m.map_va, m.a, &extra);
@@ -549,7 +566,6 @@ void _start(u64 arg0, u64 arg1) {
             break;
         }
 
-        if (m.map_n) sys_munmap(m.map_va, m.map_n);   /* release client's pages */
         sys_send(m.from, MSG_REPLY, (u64)result, extra);
     }
 }

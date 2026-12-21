@@ -1051,7 +1051,8 @@ static void sys_send_to(struct task *me, struct regs *f) {
         deliver(&tasks[dest], cur, tag, a, b, gva, gn, gw);
     } else {
         if (timeout_ns) {
-            me->timer_deadline = ticks * (1000000000ULL / HZ) + timeout_ns;
+            u64 ns_per_tick = 1000000000ULL / HZ;
+            me->timer_deadline = ticks + (timeout_ns + ns_per_tick - 1) / ns_per_tick;
             me->timer_pending = 0;
         }
         me->state = T_SEND;
@@ -1084,7 +1085,8 @@ static void sys_recv_to(struct task *me, struct regs *f) {
         }
     }
     if (timeout_ns) {
-        me->timer_deadline = ticks * (1000000000ULL / HZ) + timeout_ns;
+        u64 ns_per_tick = 1000000000ULL / HZ;
+        me->timer_deadline = ticks + (timeout_ns + ns_per_tick - 1) / ns_per_tick;
         me->timer_pending = 0;
     }
     me->state = T_RECV;
@@ -1458,6 +1460,7 @@ static int clone_user(struct task *p, struct task *c) {
             for (u64 l = 0; l < 512; l++) {
                 if (!(pt[l] & P_PRESENT)) continue;
                 u64 va = (i << 30) | (j << 21) | (l << 12);
+                if (va >= USER_MAX) continue;                    /* only copy user-space pages; kernel/device mappings come from aspace_create */
                 u64 fr = pt[l] & ~0xFFFULL, flags = pt[l] & 0xFFF;
                 u64 *dp = pte_for(c, va, 1);
                 if (!dp) return -1;
@@ -1683,7 +1686,9 @@ static struct regs *trap_dispatch(struct regs *f) {
     }
 
     kputs("[kernel] PANIC: exception "); khex(f->vec);
-    kputs(" rip "); khex(f->rip); kputs("\n");
+    kputs(" rip "); khex(f->rip);
+    if (f->vec == 14) { kputs(" cr2 "); khex(read_cr2()); }
+    kputs("\n");
     halt();
 }
 
