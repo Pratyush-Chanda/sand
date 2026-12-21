@@ -76,6 +76,7 @@ void _start(u64 flags) {                                          /* flags bit 0
      * sys_virtio_blk_legacy() is true whenever the device uses the legacy path,
      * so we spawn blkdev whenever either condition holds. */
     u64 blk_bar = sys_virtio_blk_bar();
+    int has_blk = 0;                                              /* tells launch whether a block device exists */
     if (blk_bar || sys_virtio_blk_legacy()) {
         /* blkdev needs SPAWN_IO for sys_map_phys and SPAWN_BLK for block access */
         /* arg1 = 1 for legacy, 0 for modern */
@@ -84,10 +85,11 @@ void _start(u64 flags) {                                          /* flags bit 0
 
         /* Spawn ext4fs after blkdev is registered */
         bind_core("ext4fs", sys_spawn("ext4fs", SPAWN_WATCH, 0, 0));
+        has_blk = 1;
     }
 
     if (flags & 1) sys_spawn("shell", 0, 0, 0);                   /* interactive: a prompt on the serial port */
-    else           sys_spawn("launch", 0, 0, 0);                  /* otherwise: the scripted demo session */
+    else           sys_spawn("launch", 0, (u64)has_blk, 0);       /* otherwise: the scripted demo session */
     /* never send to a client unprompted: a name service that blocks on one deadlocks */
 
     for (;;) {

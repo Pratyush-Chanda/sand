@@ -153,7 +153,7 @@ static void test_ext4(long console) {
     vfs_close(vfs, h);
 }
 
-void _start(void) {
+void _start(u64 has_blk) {                                        /* bit 0: a block device is present */
     long console = ns_lookup("console");
     pm = ns_lookup("procmgr");
     sys_watch();
@@ -166,33 +166,37 @@ void _start(void) {
     if (pm_spawn(pm, "nope", 0, 0) < 0)                           /* error path demo */
         print16(console, "[pm] nope: -1\n");
 
-    test_blkdev(console);
+    if (has_blk & 1) {
+        test_blkdev(console);
 
-    /* Mount the ext4 filesystem service at /disk so the session can access
-     * the disk image's files (e.g. /disk/hello.txt).  The path travels in a
-     * grantable mmap'd page: stack pages are outside the grantable range. */
-    {
-        long vfs = ns_lookup("vfs");
-        long fs = ns_lookup("ext4fs");
-        if (vfs >= 0 && fs >= 0) {
-            char *mp = (char *)sys_mmap(0, 1, PROT_WRITE);
-            if (mp) {
-                mp[0] = '/'; mp[1] = 'd'; mp[2] = 'i'; mp[3] = 's'; mp[4] = 'k'; mp[5] = 0;
-                struct msg m;
-                sys_send_pages(vfs, VFS_MOUNT, 5, (u64)fs, (u64)mp, 1, 0);
-                sys_recv_from(&m, vfs);
-                if (m.a == 0) print16(console, "[launch] ext4 mounted at /disk\n");
-                else { print16(console, "[launch] mount failed\n"); }
-                sys_munmap((u64)mp, 1);
+        /* Mount the ext4 filesystem service at /disk so the session can access
+         * the disk image's files (e.g. /disk/hello.txt).  The path travels in a
+         * grantable mmap'd page: stack pages are outside the grantable range. */
+        {
+            long vfs = ns_lookup("vfs");
+            long fs = ns_lookup("ext4fs");
+            if (vfs >= 0 && fs >= 0) {
+                char *mp = (char *)sys_mmap(0, 1, PROT_WRITE);
+                if (mp) {
+                    mp[0] = '/'; mp[1] = 'd'; mp[2] = 'i'; mp[3] = 's'; mp[4] = 'k'; mp[5] = 0;
+                    struct msg m;
+                    sys_send_pages(vfs, VFS_MOUNT, 5, (u64)fs, (u64)mp, 1, 0);
+                    sys_recv_from(&m, vfs);
+                    if (m.a == 0) print16(console, "[launch] ext4 mounted at /disk\n");
+                    else { print16(console, "[launch] mount failed\n"); }
+                    sys_munmap((u64)mp, 1);
+                } else {
+                    print16(console, "[launch] mount: mmap failed\n");
+                }
             } else {
-                print16(console, "[launch] mount: mmap failed\n");
+                print16(console, "[launch] mount: vfs/ext4fs not found\n");
             }
-        } else {
-            print16(console, "[launch] mount: vfs/ext4fs not found\n");
         }
-    }
 
-    test_ext4(console);
+        test_ext4(console);
+    } else {
+        print16(console, "[launch] no block device: skipping blkdev/ext4 tests\n");
+    }
 
     run_linux("hello-raw");                                       /* a Linux program, no libc */
     run_linux("hello-musl");                                      /* a real musl-libc program */

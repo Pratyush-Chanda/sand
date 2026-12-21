@@ -1,5 +1,11 @@
 OUT = out
 
+# disk.img is a generated ext4 image (populated from diskroot/). It is intentionally not
+# tracked in git; see .gitignore. `make run` / `make run-shell` need it for the virtio-blk
+# device, so they depend on it.
+DISK_IMG   = disk.img
+DISK_ROOT  = diskroot
+
 KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-zone \
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
@@ -89,6 +95,9 @@ OVMF_VARS ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/O
 
 # KERNEL_ARGS is passed to the kernel: `make run-efi KERNEL_ARGS=interactive` boots to the shell.
 KERNEL_ARGS ?=
+# QEMU_TIMEOUT caps how long any qemu invocation (run*/check*) may run, so a hung boot
+# cannot block make forever. Override with `make QEMU_TIMEOUT=300 ...`.
+QEMU_TIMEOUT ?= 90
 .PHONY: $(OUT)/grub.cfg
 $(OUT)/grub.cfg: tools/grub.cfg | $(OUT)
 	sed 's|@ARGS@|$(KERNEL_ARGS)|' $< > $@.tmp && (cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@)
@@ -106,18 +115,23 @@ $(OUT)/esp.img: $(OUT)/kernel.elf $(OUT)/initrd.tar $(OUT)/grub.cfg
 	mcopy -i $@ $(OUT)/kernel.elf ::/kernel.elf
 	mcopy -i $@ $(OUT)/initrd.tar ::/initrd.tar
 
+# disk.img: a 64 MiB ext4 image populated from diskroot/ (mke2fs -d). Regenerated when
+# diskroot/ changes or when the image is missing. Not tracked in git (see .gitignore).
+$(DISK_IMG): $(wildcard $(DISK_ROOT)/*) | $(OUT)
+	truncate -s 64M $@ && mke2fs -t ext4 -F -d $(DISK_ROOT) $@
+
 run-efi: $(OUT)/esp.img
 	@test -f "$(OVMF_CODE)" -a -f "$(OVMF_VARS)" || { echo "error: OVMF firmware not found. Fedora/Nobara: sudo dnf install edk2-ovmf   Debian/Ubuntu: sudo apt install ovmf   (or set OVMF_CODE= and OVMF_VARS=)"; exit 1; }
 	cp $(OVMF_VARS) $(OUT)/vars.fd
-	qemu-system-x86_64 -m 256 -machine q35 \
+	timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -m 256 -machine q35 \
 	  -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 	  -drive if=pflash,format=raw,file=$(OUT)/vars.fd \
 	  -drive file=$(OUT)/esp.img,format=raw,if=virtio \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 
-run: all
-	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+run: all disk.img
+	timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
 	  -drive file=disk.img,format=raw,if=none,id=hd0 \
 	  -device virtio-blk-pci,drive=hd0,queue-size=128 \
 	  -nic none \
@@ -125,8 +139,8 @@ run: all
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 
 # interactive: boots to a shell on the serial port (this terminal). Ctrl-A X quits QEMU.
-run-shell: all
-	qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar -append interactive \
+run-shell: all disk.img
+	timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar -append interactive \
 	  -drive file=disk.img,format=raw,if=none,id=hd0 \
 	  -device virtio-blk-pci,drive=hd0,queue-size=128 \
 	  -nic none \
@@ -139,7 +153,7 @@ clean:
 # ---- S4 regression: boot the demo session and check the name service test's verdict ----
 # QEMU exits with a non-zero status (isa-debug-exit), so the verdict in the log is what counts.
 check-ns: all
-	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	@timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/ns-check.log 2>&1 || true
 	@grep -q '\[ns\] all passed' $(OUT)/ns-check.log || { \
@@ -150,7 +164,7 @@ check-ns: all
 # ---- S13 regression: boot the demo session and check the ELF loader test's verdict ----
 # QEMU exits with a non-zero status (isa-debug-exit), so the verdict in the log is what counts.
 check-elf: all
-	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	@timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/elf-check.log 2>&1 || true
 	@grep -q '\[elf\] all passed' $(OUT)/elf-check.log || { \
@@ -161,7 +175,7 @@ check-elf: all
 # ---- S14 regression: boot the demo session and check that no control character reaches
 # the serial port, and that the console and the kernel print the filtered forms --------
 check-esc: all
-	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	@timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/esc-check.log 2>&1 || true
 	@grep -q '\[esc\] all passed' $(OUT)/esc-check.log || { \
@@ -177,7 +191,7 @@ check-esc: all
 
 # ---- S16 regression: boot the demo session and check the filesystem test's verdict ----
 check-fs: all
-	@qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
+	@timeout $(QEMU_TIMEOUT) qemu-system-x86_64 -kernel $(OUT)/kernel.elf -initrd $(OUT)/initrd.tar \
 	  -serial stdio -display none \
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot > $(OUT)/fs-check.log 2>&1 || true
 	@grep -q '\[fs\] all tests completed' $(OUT)/fs-check.log || { \
