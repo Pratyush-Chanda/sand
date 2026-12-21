@@ -291,6 +291,18 @@ static void queue_signal(u64 tid, int sig) {
     }
 }
 
+/* Terminate a target process immediately, even if it is spinning in user
+ * mode and will never re-enter a syscall where deliver_signal() could run.
+ * Mirrors deliver_signal()'s default terminate action: exit status = sig & 0x7F.
+ * The caller must ensure t != the calling tid (self-kill keeps its NOREPLY path). */
+static void kill_now(u64 t, int sig) {
+    struct proc *p = &procs[t];
+    if (!p->used) return;
+    p->exited = 1;
+    p->exit_status = (sig & 0x7F);
+    lx_kill(t);
+}
+
 static void send_signal_to_pgrp(int pgrp, int sig) {
     if (sig < 1 || sig >= NSIG) return;
     for (u64 t = 0; t < 16; t++) {
@@ -1335,23 +1347,33 @@ static long do_kill(u64 tid, long pid, long sig) {
         if (t >= 16 || !procs[t].used) return -ESRCH;
         /* Permission check */
         if (!can_signal(tid, t)) return -EPERM;
+        if (sig == SIGKILL && t != tid) { kill_now(t, SIGKILL); return 0; }
         queue_signal(t, (int)sig);
         return t == tid ? NOREPLY : 0;
     } else if (pid == -1) {                                      /* all processes (except init) */
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && t != tid && can_signal(tid, t)) queue_signal(t, (int)sig);
+            if (procs[t].used && t != tid && can_signal(tid, t)) {
+                if (sig == SIGKILL) kill_now(t, SIGKILL);
+                else queue_signal(t, (int)sig);
+            }
         }
         return 0;
     } else if (pid < -1) {                                       /* process group */
         int pgrp = -pid;
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) queue_signal(t, (int)sig);
+            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) {
+                if (sig == SIGKILL && t != tid) kill_now(t, SIGKILL);
+                else queue_signal(t, (int)sig);
+            }
         }
         return 0;
     } else {                                                     /* pid == 0: current process group */
         int pgrp = procs[tid].pgrp;
         for (u64 t = 0; t < 16; t++) {
-            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) queue_signal(t, (int)sig);
+            if (procs[t].used && procs[t].pgrp == pgrp && can_signal(tid, t)) {
+                if (sig == SIGKILL && t != tid) kill_now(t, SIGKILL);
+                else queue_signal(t, (int)sig);
+            }
         }
         return 0;
     }
