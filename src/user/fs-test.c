@@ -282,6 +282,159 @@ static void test_path_errors(u64 ramfs) {
     vfs_unlink(ramfs, "/a");
 }
 
+/* slot reuse: unlinking a file must not make a later allocation collide
+ * with a live file. Fixed slots never fragment. */
+static void test_slot_reuse(u64 ramfs) {
+    long c1 = vfs_create(ramfs, "/slot-a", 0644);
+    check_ok("create slot-a", c1);
+    long c2 = vfs_create(ramfs, "/slot-b", 0644);
+    check_ok("create slot-b", c2);
+    long c3 = vfs_create(ramfs, "/slot-c", 0644);
+    check_ok("create slot-c", c3);
+    if (c1 < 0 || c2 < 0 || c3 < 0) return;
+
+    char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    char *rbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    if (!wbuf || !rbuf) {
+        check_ok("slot-reuse mmap", VFS_ENOMEM);
+        return;
+    }
+
+    /* distinct contents */
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'A';
+    vfs_write(ramfs, c1, 0, wbuf, 64);
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'B';
+    vfs_write(ramfs, c2, 0, wbuf, 64);
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'C';
+    vfs_write(ramfs, c3, 0, wbuf, 64);
+
+    /* unlink A, freeing its slot */
+    long u = vfs_unlink(ramfs, "/slot-a");
+    check_eq("unlink slot-a", u, 0);
+
+    /* create D in A's freed slot */
+    long c4 = vfs_create(ramfs, "/slot-d", 0644);
+    check_ok("create slot-d", c4);
+    if (c4 < 0) {
+        sys_munmap((u64)wbuf, 1);
+        sys_munmap((u64)rbuf, 1);
+        return;
+    }
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'D';
+    vfs_write(ramfs, c4, 0, wbuf, 64);
+
+    /* B, C and D must each read back their own content */
+    u64 size;
+    long h = vfs_open(ramfs, "/slot-b", &size);
+    check_ok("open slot-b", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-b", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'B') bad++;
+        check_eq("slot-b all 'B'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/slot-c", &size);
+    check_ok("open slot-c", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-c", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'C') bad++;
+        check_eq("slot-c all 'C'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/slot-d", &size);
+    check_ok("open slot-d", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-d", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'D') bad++;
+        check_eq("slot-d all 'D'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    /* create files (without unlinking) until slots run out; must fail cleanly */
+    int fills = 0;
+    long last_cf = 0;
+    for (int k = 0; k < 200; k++) {
+        char pname[16];
+        int pn = 0;
+        pname[pn++] = '/'; pname[pn++] = 'f'; pname[pn++] = 'i'; pname[pn++] = 'l'; pname[pn++] = 'l';
+        char tmp[8]; char *p = put_u64(tmp, (u64)k); *p = 0;
+        char *q = tmp;
+        while (*q) pname[pn++] = *q++;
+        pname[pn] = 0;
+        long cf = vfs_create(ramfs, pname, 0644);
+        if (cf < 0) {
+            last_cf = cf;
+            break;
+        }
+        vfs_close(ramfs, cf);
+        fills++;
+    }
+    check_eq("create fill eventually fails", last_cf < 0, 1);
+    check_eq("create fill fails cleanly", last_cf, VFS_ENOMEM);
+    /* clean up the fill files so slots are released */
+    for (int k = 0; k < fills; k++) {
+        char pname[16];
+        int pn = 0;
+        pname[pn++] = '/'; pname[pn++] = 'f'; pname[pn++] = 'i'; pname[pn++] = 'l'; pname[pn++] = 'l';
+        char tmp[8]; char *p = put_u64(tmp, (u64)k); *p = 0;
+        char *q = tmp;
+        while (*q) pname[pn++] = *q++;
+        pname[pn] = 0;
+        vfs_unlink(ramfs, pname);
+    }
+
+    /* B, C, D still intact after the create storm */
+    h = vfs_open(ramfs, "/slot-b", &size);
+    check_ok("open slot-b again", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-b again", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'B') bad++;
+        check_eq("slot-b still all 'B'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/slot-c", &size);
+    check_ok("open slot-c again", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-c again", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'C') bad++;
+        check_eq("slot-c still all 'C'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/slot-d", &size);
+    check_ok("open slot-d again", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read slot-d again", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'D') bad++;
+        check_eq("slot-d still all 'D'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    sys_munmap((u64)wbuf, 1);
+    sys_munmap((u64)rbuf, 1);
+    vfs_close(ramfs, c2);
+    vfs_close(ramfs, c3);
+    vfs_close(ramfs, c4);
+    vfs_unlink(ramfs, "/slot-b");
+    vfs_unlink(ramfs, "/slot-c");
+    vfs_unlink(ramfs, "/slot-d");
+}
+
 static void test_listing(u64 ramfs) {
     u64 size;
     long h = vfs_open(ramfs, "/", &size);
@@ -312,6 +465,7 @@ void _start(void) {
     test_mkdir_rmdir(ramfs);
     test_data_isolation(ramfs);
     test_path_errors(ramfs);
+    test_slot_reuse(ramfs);
     test_listing(ramfs);
 
     begin();

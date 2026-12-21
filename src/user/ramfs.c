@@ -8,8 +8,9 @@
 #define MAX_NODES    256
 #define MAX_HANDLES  128
 #define PATH_MAX_LEN 200
-#define MAX_DATA_BYTES (256 * 4096)  /* 1 MiB per file max */
+#define MAX_DATA_BYTES (64 * 1024)   /* 64 KiB per file max */
 #define TOTAL_QUOTA (4 * 1024 * 1024) /* 4 MiB total */
+#define MAX_SLOTS (TOTAL_QUOTA / MAX_DATA_BYTES)   /* 64 fixed data slots */
 
 enum { K_FILE = 1, K_DIR = 2 };
 
@@ -18,7 +19,8 @@ struct node {
     u32 mode;             /* permission bits */
     u32 mtime;            /* modification time (seconds since boot) */
     u64 size;             /* for files: data size; for dirs: 0 */
-    u64 data_off;         /* offset into the global data pool */
+    u64 data_off;         /* offset into the global data pool (slot * MAX_DATA_BYTES) */
+    int data_slot;        /* index into slot_used (-1 for directories) */
     char name[32];        /* name within parent (no '/') */
     int parent;           /* index of parent node */
     int first_child;      /* index of first child (linked list via sibling) */
@@ -36,12 +38,18 @@ struct handle {
 static struct node nodes[MAX_NODES];
 static struct handle handles[MAX_HANDLES];
 static u8 data_pool[TOTAL_QUOTA];
-static u64 data_used;
+static u8 slot_used[MAX_SLOTS];   /* one bit per fixed 64 KiB data slot */
 static int nnodes;
 static u32 boot_time;
 
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+
+/* fill n bytes of d with v */
+static inline void mem_set(void *d, u8 v, u64 n) {
+    u8 *p = d;
+    while (n--) *p++ = v;
+}
 
 /* current time in seconds since boot (coarse, from kernel clock) */
 static u32 now(void) { return (u32)(sys_clock(1) / 1000000000ULL); }
@@ -56,18 +64,23 @@ static int node_alloc(int kind, int parent, const char *name, u32 mode) {
             nodes[i].mode = mode;
             nodes[i].mtime = now();
             nodes[i].size = 0;
+            nodes[i].data_slot = -1;
             nodes[i].parent = parent;
-            /* files reserve a private region of the data pool so two files
-             * never share offsets; dirs need no data (data_off = 0).
-             * The region is reserved up front (bounded by TOTAL_QUOTA) so a
-             * file can grow to MAX_DATA_BYTES without colliding with another. */
+            /* files get a fixed 64 KiB slot so two files never share offsets;
+             * slots never overlap and never fragment, so unlinking any file
+             * cannot make a later allocation collide with a live file. */
             if (kind == K_FILE) {
-                if (data_used + MAX_DATA_BYTES > TOTAL_QUOTA) {
-                    nodes[i].used = 0;
-                    return -1; /* pool exhausted */
+                int slot = -1;
+                for (int s = 0; s < MAX_SLOTS; s++) {
+                    if (!slot_used[s]) { slot = s; break; }
                 }
-                nodes[i].data_off = data_used;
-                data_used += MAX_DATA_BYTES;
+                if (slot < 0) {
+                    nodes[i].used = 0;
+                    return -1; /* no free data slots */
+                }
+                slot_used[slot] = 1;
+                nodes[i].data_slot = slot;
+                nodes[i].data_off = (u64)slot * MAX_DATA_BYTES;
             } else {
                 nodes[i].data_off = 0;
             }
@@ -100,8 +113,9 @@ static void node_free(int idx) {
             child = next;
         }
     } else {
-        /* file: release its reserved region back to the pool */
-        data_used -= MAX_DATA_BYTES;
+        /* file: release its fixed slot back to the pool */
+        if (nodes[idx].data_slot >= 0)
+            slot_used[nodes[idx].data_slot] = 0;
     }
     nodes[idx].used = 0;
     nnodes--;
@@ -236,9 +250,14 @@ static long do_write(const struct msg *m) {
     if (!h || h->kind != K_FILE) return VFS_EBADF;
     if (!m->map_n || len > m->map_n * 4096) return VFS_EINVAL;
     struct node *n = &nodes[h->node_idx];
+    if (off > MAX_DATA_BYTES) return VFS_EINVAL;   /* guard against off+len wrap */
     if (off + len > MAX_DATA_BYTES) return VFS_EINVAL;
-    /* the file's region was reserved at creation, so it always fits in the pool */
-    if (off + len > n->size) n->size = off + len;
+    /* the file's fixed slot was reserved at creation, so it always fits in the pool */
+    if (off + len > n->size) {
+        /* zero the newly extended region so holes read as zero */
+        mem_set(data_pool + n->data_off + n->size, 0, (off + len) - n->size);
+        n->size = off + len;
+    }
     mem_copy(data_pool + n->data_off + off, (const void *)m->map_va, len);
     n->mtime = now();
     return (long)len;

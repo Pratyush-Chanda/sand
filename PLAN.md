@@ -33,6 +33,7 @@ This is the most useful next native-OS capability because the existing VFS is re
 - [x] Linux-personality syscall mappings (open, write, unlink, mkdir, rmdir, rename, truncate, ftruncate, unlinkat, renameat, mkdirat, rmdir in linuxsrv.c).
 - [ ] Enable shell workflows such as output redirection and basic file-management commands (requires procmgr FD inheritance + shell parsing).
 - [ ] Decide separately whether and when to add persistent block storage (deferred to Phase 1b).
+- [ ] Known limitation: ramfs allows at most 64 data files (fixed 64 KiB slots in a 4 MiB pool); creation fails cleanly with -ENOMEM once slots are exhausted. Per-file data is capped at 64 KiB.
 
 ## Phase 1b — persistent block storage
 
