@@ -382,11 +382,12 @@ static void aspace_free(struct task *t) {
     u64 *top = (u64 *)t->cr3;
     if (top[0] & P_PRESENT) {
         u64 *pdpt = (u64 *)(top[0] & ~0xFFFULL);
-        for (int i = 1; i < 512; i++) {              /* entry 0 is the shared kernel map */
+        for (int i = 1; (i << 30) < USER_MAX; i++) {  /* user space is only PDPT entry 1 ([1 GiB, 2 GiB)) */
             if (!(pdpt[i] & P_PRESENT)) continue;
             u64 *pdir = (u64 *)(pdpt[i] & ~0xFFFULL);
             for (int j = 0; j < 512; j++) {
                 if (!(pdir[j] & P_PRESENT)) continue;
+                if (pdir[j] & 0x80ULL) continue;     /* 2 MiB huge page, not a page table */
                 u64 *pt = (u64 *)(pdir[j] & ~0xFFFULL);
                 for (int k = 0; k < 512; k++)
                     if (pt[k] & P_PRESENT) frame_put(pt[k] & ~0xFFFULL);
@@ -1451,11 +1452,12 @@ static int clone_user(struct task *p, struct task *c) {
     u64 *pml4_ = (u64 *)p->cr3;
     if (!(pml4_[0] & P_PRESENT)) return 0;
     u64 *pdpt = (u64 *)(pml4_[0] & ~0xFFFULL);
-    for (u64 i = 1; i < 512; i++) {
+    for (u64 i = 1; (i << 30) < USER_MAX; i++) {          /* user space is only PDPT entry 1 ([1 GiB, 2 GiB)) */
         if (!(pdpt[i] & P_PRESENT)) continue;
         u64 *pdir = (u64 *)(pdpt[i] & ~0xFFFULL);
         for (u64 j = 0; j < 512; j++) {
             if (!(pdir[j] & P_PRESENT)) continue;
+            if (pdir[j] & 0x80ULL) continue;               /* 2 MiB huge page, not a page table */
             u64 *pt = (u64 *)(pdir[j] & ~0xFFFULL);
             for (u64 l = 0; l < 512; l++) {
                 if (!(pt[l] & P_PRESENT)) continue;
