@@ -203,4 +203,9 @@ check-fs: all
 check-syscall-nrs:
 	@bash tools/check-syscall-nrs.sh
 
+# ---- static regression checks (no QEMU, no userspace run) ----------------------
+# Runs every static verification that does not need to boot the kernel.
+check-static: check-syscall-nrs
+	@echo "check-static: all static checks passed"
+
 .PRECIOUS: $(OUT)/bin/%.o
