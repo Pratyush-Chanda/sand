@@ -34,6 +34,18 @@ This is the most useful next native-OS capability because the existing VFS is re
 - [ ] Enable shell workflows such as output redirection and basic file-management commands (requires procmgr FD inheritance + shell parsing).
 - [ ] Decide separately whether and when to add persistent block storage (deferred to Phase 1b).
 
+## Phase 1b — persistent block storage
+
+Persistent block storage through the VirtIO block device, keeping hardware access in the kernel driver and filesystem policy in userspace services.
+
+- [ ] Kernel VirtIO block driver: PCI enumeration, legacy I/O and modern notify paths, virtqueue setup, request submission and completion handling
+- [ ] blkdev userspace block-device service with `SPAWN_BLK` capability: BLK_READ/BLK_WRITE/BLK_FLUSH/BLK_IDENTIFY over messages plus page grants for DMA
+- [ ] ext4 read-write filesystem service on top of blkdev
+- [ ] VFS mount table: device -> filesystem service -> mount point, with path resolution crossing mount boundaries
+- [ ] Init integration: start blkdev and ext4fs, bind their core service names, mount rootfs from the block device; launch passes block-device presence through
+- [ ] Native tests: identify, read, write, flush; malformed sector ranges, page-crossing buffers and bad pointers; permissions; resource exhaustion
+- [ ] BIOS and UEFI boot with the block device; disk.img generated from diskroot/ by the Makefile and not tracked in git
+
 ## Phase 2 — Linux signals and terminal semantics
 
 - [ ] Implement real Linux signal actions and masks, including safe signal-frame construction and signal return.
