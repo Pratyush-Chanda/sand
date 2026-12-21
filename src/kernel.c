@@ -1401,37 +1401,50 @@ extern int virtio_blk_write(u64 sector, const void *buf, u32 sectors);
 extern int virtio_blk_flush(void);
 extern int virtio_blk_identify(u64 *capacity, u32 *blk_size);
 
+/* Validate a single-page user buffer for block I/O: in user range, present,
+ * user, writable, and the whole transfer fits within one page (no page
+ * crossing). Returns the physical address on success, 0 on failure. */
+static u64 blk_buf_phys(struct task *me, u64 va, u64 len) {
+    if (va < USER_MIN || va >= USER_MAX) return 0;
+    if ((va & 0xFFF) + len > 4096) return 0;        /* crosses a page boundary */
+    u64 *pte = pte_for(me, va, 0);
+    if (!pte || !(*pte & P_PRESENT) || !(*pte & P_USER)) return 0;  /* not mapped */
+    if (!(*pte & P_WRITE)) return 0;                /* not writable */
+    return (*pte & ~0xFFFULL) | (va & 0xFFF);
+}
+
 static void sys_blk_io(struct task *me, struct regs *f) {
     u64 syscall = f->rax;  /* original syscall number */
     me->r.rax = (u64)-1;   /* default: error */
 
-    if (syscall == SYS_BLK_READ) {
+    if (syscall == SYS_BLK_READ || syscall == SYS_BLK_WRITE) {
         u64 sector = f->rdi;
         void *buf = (void *)f->rsi;
         u32 sectors = (u32)f->rdx;
-        u64 buf_phys = user_translate(me, (u64)buf);
-        if (!buf_phys) {
-            me->r.rax = (u64)-14;  /* EFAULT */
-        } else {
-            int ret = virtio_blk_read(sector, (void *)buf_phys, sectors);
-            me->r.rax = ret >= 0 ? (u64)ret * 512 : (u64)-5;  /* EIO */
+        if (sectors < 1 || sectors > 8) {           /* EINVAL: sector count out of range */
+            me->r.rax = (u64)-22; return;
         }
-    } else if (syscall == SYS_BLK_WRITE) {
-        u64 sector = f->rdi;
-        const void *buf = (const void *)f->rsi;
-        u32 sectors = (u32)f->rdx;
-        u64 buf_phys = user_translate(me, (u64)buf);
-        if (!buf_phys) {
-            me->r.rax = (u64)-14;  /* EFAULT */
-        } else {
-            int ret = virtio_blk_write(sector, (const void *)buf_phys, sectors);
-            me->r.rax = ret >= 0 ? (u64)ret * 512 : (u64)-5;  /* EIO */
+        u64 len = (u64)sectors * 512;
+        u64 buf_phys = blk_buf_phys(me, (u64)buf, len);
+        if (!buf_phys) {                            /* EFAULT or EINVAL */
+            me->r.rax = (u64)-14; return;
         }
+        int ret = (syscall == SYS_BLK_READ)
+            ? virtio_blk_read(sector, (void *)buf_phys, sectors)
+            : virtio_blk_write(sector, (const void *)buf_phys, sectors);
+        me->r.rax = ret >= 0 ? (u64)ret * 512 : (u64)-5;  /* EIO */
     } else if (syscall == SYS_BLK_FLUSH) {
         int ret = virtio_blk_flush();
         me->r.rax = ret == 0 ? 0 : (u64)-5;  /* EIO */
     } else if (syscall == SYS_BLK_IDENTIFY) {
         struct blk_identify *id = (struct blk_identify *)f->rdi;
+        u64 id_va = (u64)id;
+        if ((id_va & 0xFFF) + sizeof(struct blk_identify) > 4096) {  /* EINVAL: crosses page */
+            me->r.rax = (u64)-22; return;
+        }
+        if (!blk_buf_phys(me, id_va, sizeof(struct blk_identify))) {  /* EFAULT/EINVAL: bad struct pointer */
+            me->r.rax = (u64)-14; return;
+        }
         u64 capacity;
         u32 blk_size;
         int ret = virtio_blk_identify(&capacity, &blk_size);
