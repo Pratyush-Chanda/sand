@@ -132,10 +132,16 @@ static int path_resolve(const char *path, int *parent_out, char *name_out) {
                 if (n >= 32) return -1;
                 mem_copy(name, path + start, n);
                 name[n] = 0;
-                if (nodes[cur].kind != K_DIR) return -2;
+                if (nodes[cur].kind != K_DIR) {
+                    if (parent_out) *parent_out = cur;   /* parent is not a dir */
+                    return -2;
+                }
                 int child = dir_find_child(cur, name);
                 if (child < 0) {
-                    if (parent_out) { *parent_out = cur; mem_copy(name_out, name, n + 1); }
+                    /* missing intermediate component: the path does not resolve.
+                     * Leave parent_out unset so callers that create (do_create,
+                     * do_unlink, do_mkdir, ...) see parent < 0 and return -ENOENT
+                     * instead of wrongly creating a node in an ancestor dir. */
                     return -1;
                 }
                 cur = child;
@@ -149,7 +155,10 @@ static int path_resolve(const char *path, int *parent_out, char *name_out) {
         if (n >= 32) return -1;
         mem_copy(name, path + start, n);
         name[n] = 0;
-        if (nodes[cur].kind != K_DIR) return -2;
+        if (nodes[cur].kind != K_DIR) {
+            if (parent_out) *parent_out = cur;   /* parent is not a dir */
+            return -2;
+        }
         int child = dir_find_child(cur, name);
         if (child < 0) {
             if (parent_out) { *parent_out = cur; mem_copy(name_out, name, n + 1); }

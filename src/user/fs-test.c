@@ -239,6 +239,49 @@ static void test_data_isolation(u64 ramfs) {
     vfs_unlink(ramfs, "/iso-b");
 }
 
+/* path resolution: a missing non-last (intermediate) component must fail with
+ * -ENOENT and must not leave a stray node behind; creating under a non-directory
+ * must fail with -ENOTDIR. */
+static void test_path_errors(u64 ramfs) {
+    u64 size;
+
+    /* open a path whose intermediate component does not exist */
+    long h = vfs_open(ramfs, "/a/b/c", &size);
+    check_eq("open missing intermediate", h, VFS_ENOENT);
+
+    /* create a path whose intermediate component does not exist */
+    long c = vfs_create(ramfs, "/deep/x/y", 0644);
+    check_eq("create missing intermediate", c, VFS_ENOENT);
+
+    /* nothing was created: /deep itself must not exist */
+    h = vfs_open(ramfs, "/deep", &size);
+    check_eq("open /deep (not created)", h, VFS_ENOENT);
+
+    /* create /a as a file, then trying to create /a/b must fail -ENOTDIR */
+    c = vfs_create(ramfs, "/a", 0644);
+    check_ok("create /a file", c);
+    if (c >= 0) {
+        const char *data = "file a";
+        char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+        if (wbuf) {
+            mem_copy(wbuf, data, 6);
+            vfs_write(ramfs, c, 0, wbuf, 6);
+            sys_munmap((u64)wbuf, 1);
+        }
+        vfs_close(ramfs, c);
+    }
+    c = vfs_create(ramfs, "/a/b", 0644);
+    check_eq("create under a file", c, VFS_ENOTDIR);
+
+    /* /a itself still exists as a file */
+    h = vfs_open(ramfs, "/a", &size);
+    check_ok("open /a still a file", h);
+    if (h >= 0) vfs_close(ramfs, h);
+
+    /* cleaning up: unlink /a so later tests are not affected */
+    vfs_unlink(ramfs, "/a");
+}
+
 static void test_listing(u64 ramfs) {
     u64 size;
     long h = vfs_open(ramfs, "/", &size);
@@ -268,6 +311,7 @@ void _start(void) {
     test_rename(ramfs);
     test_mkdir_rmdir(ramfs);
     test_data_isolation(ramfs);
+    test_path_errors(ramfs);
     test_listing(ramfs);
 
     begin();
