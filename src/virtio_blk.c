@@ -74,6 +74,10 @@ static bool blk_initialized = false;
 static u64 blk_capacity = 0;
 static u32 blk_blk_size = 512;
 
+/* One request descriptor page, allocated once at init and reused on every
+ * submit (avoids leaking a frame per block request). */
+static struct virtio_blk_desc *blk_desc_page;
+
 /* Forward declaration */
 static int virtio_blk_init_hw(struct pci_device *pci_dev);
 static int virtio_blk_init_modern(struct pci_device *pci_dev);
@@ -119,6 +123,14 @@ int virtio_blk_init(void) {
         return -1;
     }
 
+    /* Allocate one request descriptor page for the lifetime of the driver.
+     * Reused on every submit so we never leak a frame per block request. */
+    blk_desc_page = (struct virtio_blk_desc *)frame_alloc();
+    if (!blk_desc_page) {
+        kputs("[virtio_blk] failed to allocate request page\n");
+        return -1;
+    }
+
     /* Store BAR address for userspace (legacy uses BAR1 MMIO, modern uses BAR0 MMIO) */
     /* Note: blk_vdev.bar0 is already set to I/O port base (legacy) or MMIO base (modern/hybrid) by init_hw */
     virtio_blk_is_legacy = blk_vdev.is_legacy;
@@ -140,7 +152,7 @@ int virtio_blk_init(void) {
 static int virtio_blk_submit(u32 type, u64 sector, void *data, u32 len, u8 *status) {
     if (!blk_initialized) return -1;
 
-    struct virtio_blk_desc *desc_page = (struct virtio_blk_desc *)frame_alloc();
+    struct virtio_blk_desc *desc_page = blk_desc_page;
     if (!desc_page) return -1;
 
     u64 desc_phys = (u64)desc_page;

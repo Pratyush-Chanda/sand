@@ -171,35 +171,35 @@ int virtio_add_desc_chain(struct virtio_device *vdev, int qidx,
     kputs("[virtio] add_desc_chain: q->desc="); khex((u64)q->desc);
     kputs(" q->avail="); khex((u64)q->avail); kputs(" q->num="); kdec(q->num); kputc('\n');
 
-    u16 head = q->avail_idx % q->num;
+    u16 head = q->avail_idx % q->num;     /* avail ring slot for this request */
     u16 *avail_ring = (u16 *)((u8 *)q->avail + 4);  /* skip flags (2) and idx (2) */
 
-    kputs("[virtio] add_desc_chain: head="); kdec(head); kputs(" avail_ring="); khex((u64)avail_ring); kputc('\n');
-
+    /* One request in flight at a time: the submitter waits for completion
+     * before the next submit, so we reuse fixed descriptor slots 0,1,2,... on
+     * every submit. The avail ring slot still rolls with avail_idx so the
+     * device sees each new request. The descriptor chain always starts at
+     * slot 0 (desc_head = 0), which is what wait_used matches against. */
+    u16 desc_head = 0;
     struct virtio_desc *desc_table = (struct virtio_desc *)q->desc;
-    kputs("[virtio] add_desc_chain: desc_table="); khex((u64)desc_table); kputc('\n');
+
     for (int i = 0; i < num_descs; i++) {
-        kputs("[virtio] add_desc_chain: writing desc["); kdec(i); kputs("] to index "); kdec(head + i); kputc('\n');
-        desc_table[head + i] = descs[i];
-        /* Caller's 'next' is an index within the descs[] array (0,1,2,...).
-         * Convert to an absolute ring index so the chain is correct when head != 0. */
+        u16 idx = (u16)i;                 /* fixed descriptor slots 0,1,2,... */
+        desc_table[idx] = descs[i];
+        /* Caller's 'next' is an absolute descriptor slot (0,1,2,...), so copy
+         * it directly; no head offset and no wraparound needed. */
         if (descs[i].flags & VIRTIO_DESC_F_NEXT) {
-            desc_table[head + i].next = (u16)((head + descs[i].next) % q->num);
+            desc_table[idx].next = descs[i].next;
         }
-        kputs("[virtio]   desc["); kdec(head + i); kputs("] addr="); khex(descs[i].addr); kputs(" len="); kdec(descs[i].len); kputs(" flags="); khex(descs[i].flags); kputs(" next="); kdec(desc_table[head + i].next); kputc('\n');
     }
 
-    kputs("[virtio] add_desc_chain: wrote descs, writing avail ring\n");
-    avail_ring[head] = head;
+    avail_ring[head] = desc_head;         /* device follows the desc_head chain */
     q->avail_idx++;
     *(volatile u16 *)((u8 *)q->avail + 2) = q->avail_idx;  /* update avail idx */
     /* Ensure the descriptor chain and avail_idx are visible to the device before notify */
     __asm__ volatile("mfence" ::: "memory");
 
-    kputs("[virtio] add_desc_chain: calling queue_notify\n");
     virtio_queue_notify(vdev, qidx);
-    kputs("[virtio] add_desc_chain: done\n");
-    return head;
+    return desc_head;                     /* desc chain head for wait_used */
 }
 
 /* Wait for completion */
