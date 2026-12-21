@@ -56,8 +56,21 @@ static int node_alloc(int kind, int parent, const char *name, u32 mode) {
             nodes[i].mode = mode;
             nodes[i].mtime = now();
             nodes[i].size = 0;
-            nodes[i].data_off = 0;
             nodes[i].parent = parent;
+            /* files reserve a private region of the data pool so two files
+             * never share offsets; dirs need no data (data_off = 0).
+             * The region is reserved up front (bounded by TOTAL_QUOTA) so a
+             * file can grow to MAX_DATA_BYTES without colliding with another. */
+            if (kind == K_FILE) {
+                if (data_used + MAX_DATA_BYTES > TOTAL_QUOTA) {
+                    nodes[i].used = 0;
+                    return -1; /* pool exhausted */
+                }
+                nodes[i].data_off = data_used;
+                data_used += MAX_DATA_BYTES;
+            } else {
+                nodes[i].data_off = 0;
+            }
             nodes[i].first_child = -1;
             nodes[i].next_sibling = -1;
             u64 n = slen(name);
@@ -87,8 +100,8 @@ static void node_free(int idx) {
             child = next;
         }
     } else {
-        /* file: data stays in pool (we don't reclaim; simple quota) */
-        data_used -= nodes[idx].size;
+        /* file: release its reserved region back to the pool */
+        data_used -= MAX_DATA_BYTES;
     }
     nodes[idx].used = 0;
     nnodes--;
@@ -182,12 +195,6 @@ static struct handle *get_handle(u64 h, u64 owner) {
     return &handles[h];
 }
 
-/* ensure data pool has space */
-static int data_ensure(u64 need) {
-    if (data_used + need > TOTAL_QUOTA) return -1;
-    return 0;
-}
-
 /* ---- request handlers ------------------------------------------------------ */
 
 static long do_open(const struct msg *m, u64 *extra) {
@@ -221,12 +228,8 @@ static long do_write(const struct msg *m) {
     if (!m->map_n || len > m->map_n * 4096) return VFS_EINVAL;
     struct node *n = &nodes[h->node_idx];
     if (off + len > MAX_DATA_BYTES) return VFS_EINVAL;
-    if (off + len > n->size) {
-        u64 need = off + len - n->size;
-        if (data_ensure(need) < 0) return VFS_ENOMEM;
-        n->size = off + len;
-        data_used += need;
-    }
+    /* the file's region was reserved at creation, so it always fits in the pool */
+    if (off + len > n->size) n->size = off + len;
     mem_copy(data_pool + n->data_off + off, (const void *)m->map_va, len);
     n->mtime = now();
     return (long)len;
@@ -304,15 +307,9 @@ static long do_truncate(const struct msg *m) {
     if (idx < 0) return VFS_ENOENT;
     struct node *n = &nodes[idx];
     if (n->kind != K_FILE) return VFS_EISDIR;
-    if (len < n->size) {
-        data_used -= (n->size - len);
-        n->size = len;
-    } else if (len > n->size) {
-        u64 need = len - n->size;
-        if (data_ensure(need) < 0) return VFS_ENOMEM;
-        n->size = len;
-        data_used += need;
-    }
+    if (len > MAX_DATA_BYTES) return VFS_EINVAL;
+    /* the file's region was reserved at creation, so truncating within it is free */
+    n->size = len;
     n->mtime = now();
     return 0;
 }

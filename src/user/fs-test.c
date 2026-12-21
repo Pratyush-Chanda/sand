@@ -168,6 +168,77 @@ static void test_mkdir_rmdir(u64 ramfs) {
     check_eq("open removed dir", h, VFS_ENOENT);
 }
 
+/* two distinct files must keep private data even when written at the same
+ * offset: with the old shared data_off == 0, the second write clobbered the
+ * first file's bytes at that offset. */
+static void test_data_isolation(u64 ramfs) {
+    long c1 = vfs_create(ramfs, "/iso-a", 0644);
+    check_ok("create iso-a", c1);
+    long c2 = vfs_create(ramfs, "/iso-b", 0644);
+    check_ok("create iso-b", c2);
+    if (c1 < 0 || c2 < 0) return;
+
+    char *wbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    char *rbuf = (char *)sys_mmap(0, 1, PROT_WRITE);
+    if (!wbuf || !rbuf) {
+        check_ok("isolation mmap", VFS_ENOMEM);
+        return;
+    }
+
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'A';
+    long w = vfs_write(ramfs, c1, 0, wbuf, 64);
+    check_eq("write iso-a", w, 64);
+
+    /* the bug: both files shared data_off == 0, so this overwrote iso-a */
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'B';
+    w = vfs_write(ramfs, c2, 0, wbuf, 64);
+    check_eq("write iso-b", w, 64);
+
+    u64 size;
+    long h = vfs_open(ramfs, "/iso-a", &size);
+    check_ok("open iso-a", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read iso-a", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'A') bad++;
+        check_eq("iso-a all 'A'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    h = vfs_open(ramfs, "/iso-b", &size);
+    check_ok("open iso-b", h);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read iso-b", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'B') bad++;
+        check_eq("iso-b all 'B'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    /* write iso-a at a nonzero offset; iso-b must stay untouched */
+    for (u64 i = 0; i < 64; i++) wbuf[i] = 'C';
+    w = vfs_write(ramfs, c1, 1024, wbuf, 64);
+    check_eq("write iso-a at 1024", w, 64);
+    h = vfs_open(ramfs, "/iso-b", &size);
+    if (h >= 0) {
+        long n = vfs_read(ramfs, h, 0, rbuf, 64);
+        check_eq("read iso-b again", n, 64);
+        u64 bad = 0;
+        for (u64 i = 0; i < 64; i++) if (rbuf[i] != 'B') bad++;
+        check_eq("iso-b still all 'B'", (long)bad, 0);
+        vfs_close(ramfs, h);
+    }
+
+    sys_munmap((u64)wbuf, 1);
+    sys_munmap((u64)rbuf, 1);
+    vfs_close(ramfs, c1);
+    vfs_close(ramfs, c2);
+    vfs_unlink(ramfs, "/iso-a");
+    vfs_unlink(ramfs, "/iso-b");
+}
+
 static void test_listing(u64 ramfs) {
     u64 size;
     long h = vfs_open(ramfs, "/", &size);
@@ -196,6 +267,7 @@ void _start(void) {
     test_basic(ramfs);
     test_rename(ramfs);
     test_mkdir_rmdir(ramfs);
+    test_data_isolation(ramfs);
     test_listing(ramfs);
 
     begin();
