@@ -26,6 +26,10 @@ static inline u16 inw(u16 p) { u16 v; __asm__ volatile("inw %1,%0" : "=a"(v) : "
 static inline u32 inl(u16 p) { u32 v; __asm__ volatile("inl %1,%0" : "=a"(v) : "Nd"(p)); return v; }
 
 /* ---- debug serial ---- */
+/* These helpers are compiled out unless SAND_DEBUG is defined (make DEBUG=1).
+ * Driver debug print sites (pci.c, virtio.c, virtio_blk.c) call them unconditionally,
+ * so the no-op stubs below keep those call sites compiling in a non-debug build. */
+#ifdef SAND_DEBUG
 static inline void kputc(char c) {
     while (!(inb(0x3FD) & 0x20)) {}
     outb(0x3F8, (u8)c);
@@ -41,6 +45,13 @@ static inline void kdec(u64 v) {
     while (n) kputc(b[--n]);
 }
 #define print(...) do { kputs("["); kputs(__FILE__); kputs("] "); kputs(__VA_ARGS__); kputs("\n"); } while (0)
+#else
+static inline void kputc(char c) { (void)c; }
+static inline void kputs(const char *s) { (void)s; }
+static inline void khex(u64 v) { (void)v; }
+static inline void kdec(u64 v) { (void)v; }
+#define print(...) do { } while (0)
+#endif
 
 /* ---- physical frame allocator (forward declarations, defined in kernel.c) ---- */
 extern u64 frame_alloc(void);

@@ -209,8 +209,10 @@ static long do_open(const struct msg *m, u64 *extra) {
     if (con >= 0) {
         char buf[48];
         int len = 0;
+        int npath = slen(path);
+        if (npath > 4) npath = 4;       /* never read past the NUL terminator of path */
         buf[len++] = '['; buf[len++] = 'v'; buf[len++] = 'f'; buf[len++] = 's'; buf[len++] = ']'; buf[len++] = ' ';
-        buf[len++] = path[0]; buf[len++] = path[1]; buf[len++] = path[2]; buf[len++] = path[3];
+        for (int i = 0; i < npath; i++) buf[len++] = path[i];
         buf[len++] = ' '; buf[len++] = 'k'; buf[len++] = '='; buf[len++] = '0' + kind;
         buf[len++] = '\n'; buf[len] = 0;
         print16(con, buf);

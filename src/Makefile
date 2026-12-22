@@ -6,6 +6,14 @@ OUT = out
 DISK_IMG   = disk.img
 DISK_ROOT  = diskroot
 
+# DEBUG=1 builds the kernel with -DSAND_DEBUG, enabling the serial debug print helpers
+# (kputs/khex/kdec/print) in kernel_internal.h. With DEBUG=0 (default) they compile to
+# no-ops so driver debug output is compiled out.
+DEBUG ?= 0
+ifeq ($(DEBUG),1)
+KFLAGS += -DSAND_DEBUG
+endif
+
 KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-zone \
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib

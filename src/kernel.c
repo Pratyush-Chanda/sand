@@ -382,7 +382,7 @@ static void aspace_free(struct task *t) {
     u64 *top = (u64 *)t->cr3;
     if (top[0] & P_PRESENT) {
         u64 *pdpt = (u64 *)(top[0] & ~0xFFFULL);
-        for (int i = 1; (i << 30) < USER_MAX; i++) {  /* user space is only PDPT entry 1 ([1 GiB, 2 GiB)) */
+        for (u64 i = 1; (i << 30) < USER_MAX; i++) {  /* user space is only PDPT entry 1 ([1 GiB, 2 GiB)) */
             if (!(pdpt[i] & P_PRESENT)) continue;
             u64 *pdir = (u64 *)(pdpt[i] & ~0xFFFULL);
             for (int j = 0; j < 512; j++) {
