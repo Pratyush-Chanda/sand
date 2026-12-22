@@ -335,8 +335,9 @@ static long do_truncate(const struct msg *m) {
     if (idx < 0) return VFS_ENOENT;
     struct node *n = &nodes[idx];
     if (n->kind != K_FILE) return VFS_EISDIR;
-    if (len > MAX_DATA_BYTES) return VFS_EINVAL;
-    /* the file's region was reserved at creation, so truncating within it is free */
+    if (len > n->size)
+        /* zero the newly extended region so holes read as zero */
+        mem_set(data_pool + n->data_off + n->size, 0, len - n->size);
     n->size = len;
     n->mtime = now();
     return 0;
@@ -479,6 +480,12 @@ void _start(void) {
     boot_time = now();
     int root = node_alloc(K_DIR, -1, "", 0755);
     if (root != 0) sys_exit();  /* must be node 0 */
+    /* directory names need no leading "/": node_alloc stores the name as given,
+     * and path_resolve looks up children by bare name. */
+    node_alloc(K_DIR, root, "tmp", 0755);
+    node_alloc(K_DIR, root, "var", 0755);
+    node_alloc(K_DIR, root, "home", 0755);
+    node_alloc(K_DIR, root, "root", 0755);
 
     ns_register("ramfs");
     sys_watch();
