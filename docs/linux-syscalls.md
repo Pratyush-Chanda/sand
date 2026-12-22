@@ -28,7 +28,7 @@ it does not implement, which is the work queue for new programs.
 | `setpgid`, `getpgid`, `getpgrp`, `setsid`, `getsid` | process group tracking; `kill` with negative PID targets process group; Ctrl-C sends `SIGINT` to all processes |
 | `getppid`, `sched_yield`, `dup3` | simple versions |
 
-**Syscall numbers:** `linux-tests/syscall-nr-test.c` (a musl program, 13 checks): `ioctl`=16, `rt_sigreturn`=15, `rename`=82, `unlink`=87, `chmod`=90 (`-EROFS`), `mkdirat`=258, `mknodat`=259 (`-EROFS`), `fchownat`=260 (`-EROFS`), `unlinkat`=263, `renameat`=264 all dispatch to their intended handlers; 54, 118, 119 and 127 return `-ENOSYS`. All 13 checks pass on BIOS/QEMU; the dispatch table is asserted statically by `src/tools/check-syscall-nrs.sh` (`make check-syscall-nrs`).
+**Syscall numbers:** `linux-tests/syscall-nr-test.c` (a musl program): the mutation syscalls linuxsrv routes to ramfs — `rename`=82, `unlink`=87, `mkdirat`=258, `renameat`=264, `unlinkat`=263 — are checked functionally (create, operate, then verify the path appears or disappears), and the dispatch numbers removed from the table — 54, 118, 119 and 127 — must return `-ENOSYS`. All checks pass on BIOS/QEMU; the dispatch table is asserted statically by `src/tools/check-syscall-nrs.sh` (`make check-syscall-nrs`).
 
 ### Time
 | Syscalls | How |
