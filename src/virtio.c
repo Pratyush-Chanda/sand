@@ -62,11 +62,13 @@ int virtio_queue_setup(struct virtio_device *vdev, int qidx, u16 num) {
         /* Set queue size */
         virtio_write16(vdev, VIRTIO_LEGACY_QUEUE_NUM, num);
 
+#ifdef SAND_DEBUG
         kputs("[virtio] legacy queue "); kdec(qidx); kputs(" setup: num="); kdec(num);
         kputs(" desc="); khex(page);
         kputs(" avail="); khex((u64)q->avail);
         kputs(" used="); khex((u64)q->used);
         kputc('\n');
+#endif
     } else {
         /* Modern: use standard register layout */
         virtio_write16(vdev, VIRTIO_REG_QUEUE_SEL, qidx);
@@ -99,7 +101,9 @@ int virtio_queue_setup(struct virtio_device *vdev, int qidx, u16 num) {
         virtio_write16(vdev, VIRTIO_REG_QUEUE_NUM, num);
         virtio_write16(vdev, VIRTIO_REG_QUEUE_READY, 1);
 
+#ifdef SAND_DEBUG
         kputs("[virtio] queue "); kdec(qidx); kputs(" setup: num="); kdec(num); kputc('\n');
+#endif
     }
     return 0;
 }
@@ -108,7 +112,9 @@ void virtio_queue_notify(struct virtio_device *vdev, int qidx) {
     if (vdev->is_mmio) {
         /* Standard VirtIO MMIO interface (transitional devices at BAR1) */
         virtio_mmio_write16(vdev, VIRTIO_MMIO_QUEUE_NOTIFY, qidx);
+#ifdef SAND_DEBUG
         kputs("[virtio] MMIO queue notify: qidx="); kdec(qidx); kputc('\n');
+#endif
     } else if (vdev->is_legacy && vdev->modern_notify_base) {
         /* Hybrid/transitional device: legacy device ID with modern capabilities.
          * Queue setup went through the legacy PFN register, so QEMU expects the
@@ -119,20 +125,29 @@ void virtio_queue_notify(struct virtio_device *vdev, int qidx) {
         /* Read legacy ISR to acknowledge any pending interrupt and make sure
          * QEMU has seen the doorbell. */
         u8 isr = inb(vdev->bar0 + VIRTIO_LEGACY_ISR);
-        kputs("[virtio] queue notify (transitional legacy port): port="); khex(port); kputs(" qidx="); kdec(qidx); kputs(" isr="); khex(isr); kputc('\n');
+#ifdef SAND_DEBUG
+        kputs("[virtio] queue notify (transitional legacy port): port=");
+        khex(port); kputs(" qidx="); kdec(qidx); kputs(" isr="); khex(isr); kputc('\n');
+#endif
         u8 status = inb(vdev->bar0 + VIRTIO_LEGACY_STATUS);
+#ifdef SAND_DEBUG
         kputs("[virtio] device status after notify: "); khex(status); kputc('\n');
+#endif
     } else if (vdev->is_modern_pci && vdev->modern_notify_base) {
         /* Modern virtio-pci capability interface (pure modern devices with modern queue setup) */
         volatile u16 *notify = (volatile u16 *)vdev->modern_notify_base;
         u16 off = vdev->notify_off_multiplier * qidx;
         notify[off] = qidx;
+#ifdef SAND_DEBUG
         kputs("[virtio] modern-pci queue notify: qidx="); kdec(qidx); kputs(" off="); kdec(off); kputs(" base="); khex(vdev->modern_notify_base); kputc('\n');
         kputs("[virtio] DEBUG: modern_isr_base="); khex(vdev->modern_isr_base); kputc('\n');
+#endif
         /* Read modern ISR if available */
         if (vdev->modern_isr_base) {
             u32 isr = *(volatile u32 *)vdev->modern_isr_base;
+#ifdef SAND_DEBUG
             kputs("[virtio] modern ISR: "); khex(isr); kputc('\n');
+#endif
         }
     } else if (vdev->is_legacy) {
         /* Legacy queue notify (for pure legacy devices without modern capabilities) */
@@ -141,21 +156,29 @@ void virtio_queue_notify(struct virtio_device *vdev, int qidx) {
         /* Read legacy ISR to acknowledge any pending interrupt and ensure device processes queue.
          * For pure legacy devices, this is required after queue notify. */
         u8 isr = inb(vdev->bar0 + VIRTIO_LEGACY_ISR);
+#ifdef SAND_DEBUG
         kputs("[virtio] queue notify: port="); khex(port); kputs(" qidx="); kdec(qidx); kputs(" isr="); khex(isr); kputc('\n');
+#endif
         /* Read device status after notify */
         u8 status = inb(vdev->bar0 + VIRTIO_LEGACY_STATUS);
+#ifdef SAND_DEBUG
         kputs("[virtio] device status after notify: "); khex(status); kputc('\n');
+#endif
     } else if (vdev->modern_notify_base) {
         /* Modern virtio-pci capability interface (pure modern devices with modern queue setup) */
         volatile u16 *notify = (volatile u16 *)vdev->modern_notify_base;
         u16 off = vdev->notify_off_multiplier * qidx;
         notify[off] = qidx;
+#ifdef SAND_DEBUG
         kputs("[virtio] modern-pci queue notify: qidx="); kdec(qidx); kputs(" off="); kdec(off); kputs(" base="); khex(vdev->modern_notify_base); kputc('\n');
         kputs("[virtio] DEBUG: modern_isr_base="); khex(vdev->modern_isr_base); kputc('\n');
+#endif
         /* Read modern ISR if available */
         if (vdev->modern_isr_base) {
             u32 isr = *(volatile u32 *)vdev->modern_isr_base;
+#ifdef SAND_DEBUG
             kputs("[virtio] modern ISR: "); khex(isr); kputc('\n');
+#endif
         }
     } else {
         virtio_write16(vdev, VIRTIO_REG_QUEUE_NOTIFY, qidx);
@@ -168,8 +191,10 @@ int virtio_add_desc_chain(struct virtio_device *vdev, int qidx,
     struct virtio_queue *q = &vdev->queues[qidx];
     if (qidx >= vdev->num_queues || !q->ready) return -1;
 
+#ifdef SAND_DEBUG
     kputs("[virtio] add_desc_chain: q->desc="); khex((u64)q->desc);
     kputs(" q->avail="); khex((u64)q->avail); kputs(" q->num="); kdec(q->num); kputc('\n');
+#endif
 
     u16 head = q->avail_idx % q->num;     /* avail ring slot for this request */
     u16 *avail_ring = (u16 *)((u8 *)q->avail + 4);  /* skip flags (2) and idx (2) */
@@ -213,7 +238,9 @@ bool virtio_wait_used(struct virtio_device *vdev, int qidx, u16 head, int timeou
         u32 len;
     } *used_ring = (struct virtio_used_elem *)((u8 *)q->used + 4);
 
+#ifdef SAND_DEBUG
     kputs("[virtio] wait_used: head="); kdec(head); kputs(" used_idx_ptr="); khex((u64)used_idx); kputs(" used_ring_ptr="); khex((u64)used_ring); kputc('\n');
+#endif
 
     /* Enable interrupts so the device IRQ (and timer tick) can fire while we
      * wait, and yield to QEMU with `hlt` so it gets CPU time to process the
@@ -247,6 +274,7 @@ bool virtio_wait_used(struct virtio_device *vdev, int qidx, u16 head, int timeou
          * cacheable host mapping are visible to our UC guest reads. */
         __asm__ volatile("wbinvd" ::: "memory");
     }
+#ifdef SAND_DEBUG
     kputs("[virtio] wait_used timeout: final used_idx="); kdec(*used_idx);
     kputs(" last_used_idx="); kdec(q->last_used_idx);
     kputc('\n');
@@ -256,6 +284,7 @@ bool virtio_wait_used(struct virtio_device *vdev, int qidx, u16 head, int timeou
     kputs(" data_buf[0]="); khex(*(volatile u8 *)0x922000);
     kputs(" data_buf[1]="); khex(*(volatile u8 *)0x922001);
     kputc('\n');
+#endif
     return false;
 }
 
@@ -326,7 +355,9 @@ int virtio_init_device(struct virtio_device *vdev, struct pci_device *pci_dev, i
     } else {
         vdev->features = virtio_read64(vdev, VIRTIO_REG_DEVICE_FEATURES);
     }
+#ifdef SAND_DEBUG
     kputs("[virtio] device features: "); khex(vdev->features); kputc('\n');
+#endif
 
     /* Set driver features */
     vdev->driver_features = vdev->features & ~((1ULL << VIRTIO_F_ANY_LAYOUT) | (1ULL << VIRTIO_F_RING_INDIRECT_DESC));
@@ -362,7 +393,9 @@ int virtio_init_device(struct virtio_device *vdev, struct pci_device *pci_dev, i
                       VIRTIO_STATUS_FEATURES_OK | VIRTIO_STATUS_DRIVER_OK);
     }
 
+#ifdef SAND_DEBUG
     kputs("[virtio] device initialized, id="); kdec(vdev->device_id); kputc('\n');
+#endif
     return 0;
 }
 

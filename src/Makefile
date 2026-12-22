@@ -10,13 +10,13 @@ DISK_ROOT  = diskroot
 # (kputs/khex/kdec/print) in kernel_internal.h. With DEBUG=0 (default) they compile to
 # no-ops so driver debug output is compiled out.
 DEBUG ?= 0
-ifeq ($(DEBUG),1)
-KFLAGS += -DSAND_DEBUG
-endif
 
 KFLAGS = -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-pie -mno-red-zone \
          -mno-sse -mno-mmx -fno-stack-protector -fno-asynchronous-unwind-tables \
          -fno-tree-loop-distribute-patterns -nostdlib
+ifeq ($(DEBUG),1)
+KFLAGS += -DSAND_DEBUG
+endif
 
 USER_PROGS = init console math client-a client-b vfs fsdemo procmgr launch launch-ns linuxsrv shell ns-test ns-srv elf-test esc-test ramfs fs-test blkdev ext4fs
 USER_ELFS  = $(addprefix $(OUT)/bin/,$(USER_PROGS))

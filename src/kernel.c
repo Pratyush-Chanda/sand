@@ -869,10 +869,22 @@ static void schedule(void) {                         /* round-robin; may pick cu
     for (;;) {
         for (int i = 1; i <= MAX_TASKS; i++) {
             int t = (cur + i) % MAX_TASKS;
-            if (tasks[t].state == T_READY) { cur = t; slice = 0; kputs("[sched] run "); kputs_name(tasks[t].name, 32); kputs(" id "); kputc((char)('0' + t / 10 % 10)); kputc((char)('0' + t % 10)); kputs("\n"); return; }
+            if (tasks[t].state == T_READY) {
+                cur = t; slice = 0;
+#ifdef SAND_DEBUG
+                kputs("[sched] run "); kputs_name(tasks[t].name, 32);
+                kputs(" id ");
+                kputc((char)('0' + t / 10 % 10));
+                kputc((char)('0' + t % 10));
+                kputs("\n");
+#endif
+                return;
+            }
         }
         if (have_irq_owner() || have_timers()) {   /* nothing to run: wait for an interrupt */
+#ifdef SAND_DEBUG
             kputs("[sched] idle: sti hlt cli\n");
+#endif
             if (read_cr3() != (u64)pml4) { write_cr3((u64)pml4); reap(); }   /* free dead tasks meanwhile */
             __asm__ volatile("sti; hlt; cli");       /* sti takes effect after the next instruction: no lost wakeup */
             continue;
@@ -988,7 +1000,11 @@ static void sys_send(struct task *me, struct regs *f) {
         me->state = T_SEND;
         me->dest = dest; me->tag = tag; me->a = a; me->b = b;
         me->g_va = gva; me->g_n = gn; me->g_write = gw;
-        kputs("[send] "); kputs_name(me->name, 32); kputs(" -> T_SEND to "); kdec(dest); kputs(" tag "); kdec(tag); kputs("\n");
+#ifdef SAND_DEBUG
+        kputs("[send] "); kputs_name(me->name, 32);
+        kputs(" -> T_SEND to "); kdec(dest);
+        kputs(" tag "); kdec(tag); kputs("\n");
+#endif
         schedule();
     }
 }
@@ -1012,7 +1028,10 @@ static void sys_recv(struct task *me, struct regs *f) {
         }
     }
     me->state = T_RECV;
-    kputs("[recv] "); kputs_name(me->name, 32); kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
+#ifdef SAND_DEBUG
+    kputs("[recv] "); kputs_name(me->name, 32);
+    kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
+#endif
     schedule();
 }
 
@@ -1096,7 +1115,10 @@ static void sys_recv_to(struct task *me, struct regs *f) {
         me->timer_pending = 0;
     }
     me->state = T_RECV;
-    kputs("[recv] "); kputs_name(me->name, 32); kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
+#ifdef SAND_DEBUG
+    kputs("[recv] "); kputs_name(me->name, 32);
+    kputs(" -> T_RECV from "); kdec(f->rdx); kputs("\n");
+#endif
     schedule();
 }
 
