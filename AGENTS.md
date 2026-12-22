@@ -53,6 +53,7 @@ After inspecting the source checkout and confirming the toolchain:
 5. Record tool versions, commands, results and environmental blockers.
 
 The source Makefile provides `make`, `make run`, `make run-shell`, `make run-efi KERNEL_ARGS=interactive` and `make clean`. UEFI builds require additional GRUB EFI tools/modules, mtools and OVMF. musl-linked test programs require `musl-gcc`.
+`make check-static` runs the static checks only (no QEMU, no userspace run): `check-syscall-nrs` validates the Linux syscall dispatch table in `user/linuxsrv.c` against the host x86-64 ABI header.
 
 Never report a test as passed if it was not run. Clearly label code inspection, historical test evidence and tests performed in the current environment as different kinds of evidence.
 
