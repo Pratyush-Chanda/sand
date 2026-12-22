@@ -1429,14 +1429,17 @@ extern int virtio_blk_flush(void);
 extern int virtio_blk_identify(u64 *capacity, u32 *blk_size);
 
 /* Validate a single-page user buffer for block I/O: in user range, present,
- * user, writable, and the whole transfer fits within one page (no page
- * crossing). Returns the physical address on success, 0 on failure. */
-static u64 blk_buf_phys(struct task *me, u64 va, u64 len) {
+ * user, and the whole transfer fits within one page (no page crossing).
+ * When need_write is set the buffer must also be writable (the kernel writes
+ * into it: BLK_READ and BLK_IDENTIFY). For BLK_WRITE the kernel only reads
+ * the buffer, so P_WRITE is not required. Returns the physical address on
+ * success, 0 on failure. */
+static u64 blk_buf_phys(struct task *me, u64 va, u64 len, int need_write) {
     if (va < USER_MIN || va >= USER_MAX) return 0;
     if ((va & 0xFFF) + len > 4096) return 0;        /* crosses a page boundary */
     u64 *pte = pte_for(me, va, 0);
     if (!pte || !(*pte & P_PRESENT) || !(*pte & P_USER)) return 0;  /* not mapped */
-    if (!(*pte & P_WRITE)) return 0;                /* not writable */
+    if (need_write && !(*pte & P_WRITE)) return 0;  /* not writable */
     return (*pte & ~0xFFFULL) | (va & 0xFFF);
 }
 
@@ -1452,7 +1455,7 @@ static void sys_blk_io(struct task *me, struct regs *f) {
             me->r.rax = (u64)-22; return;
         }
         u64 len = (u64)sectors * 512;
-        u64 buf_phys = blk_buf_phys(me, (u64)buf, len);
+        u64 buf_phys = blk_buf_phys(me, (u64)buf, len, syscall == SYS_BLK_READ);
         if (!buf_phys) {                            /* EFAULT or EINVAL */
             me->r.rax = (u64)-14; return;
         }
@@ -1469,7 +1472,7 @@ static void sys_blk_io(struct task *me, struct regs *f) {
         if ((id_va & 0xFFF) + sizeof(struct blk_identify) > 4096) {  /* EINVAL: crosses page */
             me->r.rax = (u64)-22; return;
         }
-        if (!blk_buf_phys(me, id_va, sizeof(struct blk_identify))) {  /* EFAULT/EINVAL: bad struct pointer */
+        if (!blk_buf_phys(me, id_va, sizeof(struct blk_identify), 1)) {  /* EFAULT/EINVAL: bad struct pointer */
             me->r.rax = (u64)-14; return;
         }
         u64 capacity;
