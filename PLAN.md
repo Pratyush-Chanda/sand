@@ -117,7 +117,7 @@ The following gaps are known and intentionally deferred to later phases; none of
 - **Writable native filesystem:** ramfs is the only writable filesystem (64 data files, 64 KiB each, 4 MiB pool); creation fails cleanly with `-ENOMEM` once slots are exhausted. No disk-backed filesystem (ext4/FAT32/squashfs) or block device exists yet (Phase 1b).
 - **Linux signals:** `SIGPIPE` generation on a broken pipe, `alarm`/`setitimer`, and job control (stop signals, `tcsetpgrp`) are not implemented. `kill`/`rt_sigaction`/`rt_sigreturn` exist but uid/permission checks are deferred (all processes run as uid 0).
 - **Threads:** `clone` with `CLONE_THREAD` and futexes are not implemented (no shared-address-space threads).
-- **Terminal:** serial input is cooked mode only; `ioctl` TCGETS/raw mode and standalone `tcsetpgrp`/`tcgetpgrp` are not available.
+- **Terminal:** serial input is cooked mode only; `TCSETS`/raw mode and standalone `tcsetpgrp()`/`tcgetpgrp()` syscalls are not available — `ioctl` at nr 16 (`__NR_ioctl`) provides `TCGETS`/`TCGETA`, `TIOCGWINSZ` and `TIOCGPGRP`/`TIOCSPGRP` instead.
 - **Networking / readiness:** sockets, `poll`/`select`/`epoll` are not implemented.
 - **Memory:** file-backed `mmap` and real `mprotect` are not implemented (`mprotect` is a no-op).
 - **Entropy / ASLR:** `getrandom` and `AT_RANDOM` are not sourced from real entropy; there is no ASLR (predictable `AT_RANDOM`, see SECURITY.md S8/S17).

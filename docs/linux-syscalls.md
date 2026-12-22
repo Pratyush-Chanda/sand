@@ -13,8 +13,8 @@ it does not implement, which is the work queue for new programs.
 | Open files | `open`, `openat`, `close`, `read`, `lseek`, `fcntl`, `dup` | per-process table of 32 descriptors pointing into one shared open-file table, so `dup` shares the offset |
 | File information | `stat`, `fstat`, `lstat`, `newfstatat`, `readlink`, `readlinkat`, `access`, `faccessat`, `statfs` | from the VFS (type, size, permission bits); no symlinks, so `readlink` is `EINVAL`; all times are 0 |
 | Directories | `getdents64`, `getcwd` | `.` and `..` are added; `chdir` also works |
-| Changing files | `unlinkat`, `rmdir`, `rename`, `mkdirat`, `truncate`, `ftruncate`, `utimensat`, `copy_file_range` | ramfs paths (/tmp, /var, /home, /root) are writable; initrd paths fail with `EROFS` |
-| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console, which filters control characters out of program output (they are printed as `?`); `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` (nr 16) handles `TIOCGWINSZ`/`TIOCGPGRP`/`TIOCSPGRP`, other requests are `ENOTTY` |
+| Changing files | `unlinkat`, `rmdir`, `rename`, `mkdirat`, `truncate`, `ftruncate`, `utimensat`, `copy_file_range` | ramfs paths (/tmp, /var, /home, /root, created by ramfs at boot) are writable; initrd paths fail with `EROFS`; `truncate`/`ftruncate` extending a file zero-fill the new bytes |
+| System | `sysinfo`, `write`, `writev`, `ioctl` | `sysinfo` memory numbers are placeholders (uptime is real); `write*` go to the console, which filters control characters out of program output (they are printed as `?`); `read` on fd 0 returns keyboard lines from the serial console (Ctrl-D ends input); `ioctl` at nr 16 (`__NR_ioctl`, matches the x86-64 ABI header) handles `TCGETS`/`TCGETA` (a minimal cooked-mode termios), `TIOCGWINSZ` and `TIOCGPGRP`/`TIOCSPGRP`; other requests are `ENOTTY` |
 
 ### Processes (added after the first 44)
 | Syscalls | How |
